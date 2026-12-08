@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "minimum_chrome_version": "116",
+  "name": "WhatsApp 外贸订单助手",
+  "description": "在 WhatsApp Web 中发送七段接待话术，并从 BeBeauty 后台生成订单确认图。",
+  "version": "0.3.4",
+  "permissions": ["storage", "downloads", "offscreen", "activeTab"],
+  "host_permissions": ["https://bebeauty.top/*"],
+  "background": { "service_worker": "background.js" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "action": { "default_title": "WhatsApp 外贸订单助手" },
+  "content_scripts": [{
+    "matches": ["https://web.whatsapp.com/*"],
+    "js": ["photo-picker.js"],
+    "world": "MAIN",
+    "run_at": "document_idle"
+  }, {
+    "matches": ["https://web.whatsapp.com/*"],
+    "js": ["core.js", "whatsapp.js", "assistant.js"],
+    "run_at": "document_idle"
+  }]
+}

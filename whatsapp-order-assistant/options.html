@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>外贸订单助手 · 后台账号</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main>
+    <h1>连接 BeBeauty 后台</h1>
+    <p>用于自动下载客户订单。账号密码保存在当前 Chrome 用户资料中的扩展本地数据库。</p>
+    <form>
+      <label>后台账号 <input name="username" autocomplete="username" required maxlength="256"></label>
+      <label>后台密码 <input name="password" type="password" autocomplete="current-password" required maxlength="1024"></label>
+      <div>
+        <button type="submit">保存并登录</button>
+        <button type="button" id="remove" hidden>移除已保存账号</button>
+      </div>
+    </form>
+    <output aria-live="polite"></output>
+  </main>
+  <script src="core.js"></script>
+  <script src="admin.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>
