@@ -103,10 +103,12 @@ class SeoTests(unittest.TestCase):
         root = ET.fromstring(body)
         ns = {'s': 'http://www.sitemaps.org/schemas/sitemap/0.9', 'i': 'http://www.google.com/schemas/sitemap-image/1.1'}
         urls = [entry.text for entry in root.findall('s:url/s:loc', ns)]
-        self.assertEqual(len(urls), 5)
+        self.assertEqual(len(set(urls)), 5 * len(server.i18n.LANG_CODES))
+        for lang in server.i18n.LANG_CODES:
+            self.assertIn(server.PUBLIC_BASE_URL + server.i18n.localize_path('/product/sample', lang), urls)
         self.assertIn(server.PUBLIC_BASE_URL + '/ordering', urls)
         self.assertIn(server.collection_url('brand', 'A & B'), urls)
-        self.assertEqual(len(root.findall('s:url/i:image', ns)), 2)
+        self.assertEqual(len(root.findall('s:url/i:image', ns)), 2 * len(server.i18n.LANG_CODES))
         self.assertNotIn('/product/draft', body)
 
     def test_head_redirects_discovery_ordering_and_private_files(self):

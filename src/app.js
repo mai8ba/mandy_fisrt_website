@@ -34,10 +34,6 @@
     if (!path.startsWith("/")) path = "/" + path;
     return LANG_PREFIX + path;
   }
-  function api(path) {
-    if (!path.startsWith("/")) path = "/" + path;
-    return LANG_PREFIX + path;
-  }
 
   // Top-right language selector. Option values are the current path under each
   // language prefix (no query/hash); the change handler appends those back.
@@ -143,7 +139,10 @@
   }
 
   async function apiFetch(path, options = {}) {
-    if (path.startsWith("/api/")) path = LANG_PREFIX + path;
+    // Only catalog reads are localized. Orders, admin actions and files use English routes.
+    if ((options.method || "GET") === "GET" && path.split("?")[0] === "/api/products") {
+      path = localized(path);
+    }
     const response = await fetch(path, {
       credentials: "same-origin",
       cache: "no-store",
@@ -163,7 +162,6 @@
   }
 
   async function apiFile(path, payload) {
-    if (path.startsWith("/api/")) path = LANG_PREFIX + path;
     const response = await fetch(path, {
       credentials: "same-origin",
       cache: "no-store",
@@ -202,7 +200,7 @@
     for (const file of selectedFiles) {
       formData.append("files", file, file.name);
     }
-    const response = await fetch(api("/api/uploads/images"), {
+    const response = await fetch("/api/uploads/images", {
       method: "POST",
       credentials: "same-origin",
       cache: "no-store",
@@ -1140,7 +1138,7 @@
       }
       const form = new FormData();
       for (const file of state.factoryFiles) form.append("files", file, file.name);
-      const response = await fetch(api("/api/admin/factory-orders/validate"), { method: "POST", credentials: "same-origin", cache: "no-store", body: form });
+      const response = await fetch("/api/admin/factory-orders/validate", { method: "POST", credentials: "same-origin", cache: "no-store", body: form });
       const result = await response.json();
       state.factoryReports = result.files || [];
       state.factoryErrors = result.errors || [];
@@ -1836,7 +1834,7 @@
       const data = Object.fromEntries(new FormData(orderDownloadForm).entries());
       const orderNo = String(data.orderNo || "").trim();
       if (!orderNo) return;
-      window.location.href = api(`/api/orders/${encodeURIComponent(orderNo)}/excel`);
+      window.location.href = `/api/orders/${encodeURIComponent(orderNo)}/excel`;
       return;
     }
 

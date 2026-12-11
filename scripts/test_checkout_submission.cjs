@@ -4,6 +4,22 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../src/app.js'), 'utf8');
 async function main() {
+  for (const LANG_PREFIX of ['', '/fr', '/de', '/it', '/es', '/zh']) {
+    const urls = [];
+    const routes = vm.createContext({
+      LANG_PREFIX,
+      fetch: async url => { urls.push(url); return {ok:true, json:async () => ({})}; },
+    });
+    vm.runInContext(source.slice(source.indexOf('  function localized('), source.indexOf('  // Top-right language selector')), routes);
+    vm.runInContext(source.slice(source.indexOf('  async function apiFetch('), source.indexOf('\n  }', source.indexOf('  async function apiFile(')) + 4), routes);
+    await routes.apiFetch('/api/products?include_drafts=0');
+    await routes.apiFetch('/api/orders', {method:'POST'});
+    await routes.apiFetch('/api/products', {method:'POST'});
+    await routes.apiFile('/api/admin/sales-report/excel');
+    await routes.apiFile('/api/admin/factory-orders/merge', {});
+    assert.deepEqual(urls, [LANG_PREFIX + '/api/products?include_drafts=0', '/api/orders',
+      '/api/products', '/api/admin/sales-report/excel', '/api/admin/factory-orders/merge']);
+  }
   let finishRefresh;
   let posts = 0;
   let windows = 0;

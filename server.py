@@ -57,7 +57,7 @@ PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "https://bebeauty.top").rstr
 i18n.load(ROOT / "i18n")
 
 SEO_SITE_NAME = "BeBeauty Wholesale Catalog"
-ASSET_VERSION = "20261205-i18n6"
+ASSET_VERSION = "20261211-checkout-en"
 FACTORY_UPLOAD_LOCK = threading.Lock()
 SEO_HOME_DESCRIPTION = (
     "Browse wholesale cosmetics and beauty products by brand, category, "
@@ -1251,7 +1251,8 @@ def products_by_id(product_ids, conn=None):
     placeholders = ",".join("?" for _ in unique_ids)
     db = conn if conn is not None else connect()
     rows = db.execute(f"SELECT * FROM products WHERE id IN ({placeholders})", unique_ids).fetchall()
-    return {row["id"]: product_from_row(row) for row in rows}
+    # Order snapshots and their workbooks must use the source catalog, not UI translations.
+    return {row["id"]: product_from_row(row, translate=False) for row in rows}
 
 
 def validate_order_availability(items, product_map):
@@ -1756,7 +1757,8 @@ class CatalogHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         # Language prefix: /fr/, /de/, /it/, /es/, /zh/. No prefix = English.
         lang, bare_path = i18n.parse_prefix(parsed.path)
-        i18n.set_lang(lang)
+        # A localized page may link to an English-only report or order download.
+        i18n.set_lang(i18n.DEFAULT_LANG if bare_path.endswith("/excel") else lang)
         if lang != i18n.DEFAULT_LANG:
             self.path = bare_path + (("?" + parsed.query) if parsed.query else "")
             parsed = urlparse(self.path)
@@ -1818,6 +1820,13 @@ class CatalogHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        i18n.set_lang(i18n.DEFAULT_LANG)
+        # Already-open storefronts post to /fr/api/orders etc. Dispatch once,
+        # without a redirect, and never alias login or other admin mutations.
+        _, bare_path = i18n.parse_prefix(parsed.path)
+        if bare_path == "/api/orders":
+            self.path = "/api/orders"
+            return self.handle_order_create()
         if parsed.path == "/api/admin/factory-orders/validate":
             return self.require_admin(self.handle_factory_validate)
         if parsed.path == "/api/admin/factory-orders/merge":
@@ -1829,8 +1838,6 @@ class CatalogHandler(BaseHTTPRequestHandler):
             return self.handle_login()
         if parsed.path == "/api/logout":
             return self.handle_logout()
-        if parsed.path == "/api/orders":
-            return self.handle_order_create()
         if parsed.path == "/api/orders/excel":
             return self.handle_order_excel()
         if parsed.path == "/api/products":
