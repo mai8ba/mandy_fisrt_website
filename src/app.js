@@ -4,9 +4,70 @@
   const SITE_NAME = "BeBeauty Wholesale Catalog";
   const PUBLIC_ORIGIN = "https://bebeauty.top";
   const HOME_DESCRIPTION = "Browse wholesale cosmetics and beauty products by brand, category, shade and price. Create an order number for supplier confirmation.";
+  // The UI dictionary is delivered in a <script type="application/json"> data
+  // block. A plain inline <script> would be blocked by the site's CSP
+  // (script-src 'self' has no 'unsafe-inline'), so we read the JSON ourselves.
+  function readI18nData() {
+    const el = document.getElementById("i18n-data");
+    if (!el) return {};
+    try {
+      return JSON.parse(el.textContent);
+    } catch (err) {
+      console.error("[i18n] failed to parse dictionary", err);
+      return {};
+    }
+  }
+  const I18N_DATA = readI18nData();
+  // Prefer the URL: it is the source of truth for the current language and
+  // keeps the app correct even if the data block is missing.
+  const pathLang = (location.pathname.match(/^\/(fr|de|it|es|zh)(\/|$)/) || [])[1];
+  const LANG = pathLang || I18N_DATA.lang || "en";
+  const UI = I18N_DATA.ui || {};
+  function tr(key, vars) {
+    let value = UI[key] !== undefined ? UI[key] : key;
+    if (vars) Object.keys(vars).forEach((k) => { value = String(value).split("{" + k + "}").join(vars[k]); });
+    return value;
+  }
+  // Language prefix helpers: every internal navigation stays in the current language.
+  const LANG_PREFIX = LANG === "en" ? "" : "/" + LANG;
+  function localized(path) {
+    if (!path.startsWith("/")) path = "/" + path;
+    return LANG_PREFIX + path;
+  }
+  function api(path) {
+    if (!path.startsWith("/")) path = "/" + path;
+    return LANG_PREFIX + path;
+  }
+
+  // Top-right language selector. Option values are the current path under each
+  // language prefix (no query/hash); the change handler appends those back.
+  const LANG_NATIVE = I18N_DATA.languages || { en: "English" };
+  function langSwitcherHTML() {
+    const bare = location.pathname.replace(/^\/(?:fr|de|it|es|zh)(?=\/|$)/, "") || "/";
+    const options = Object.keys(LANG_NATIVE).map((code) => {
+      const target = (code === "en" ? "" : "/" + code) + bare;
+      return `<option value="${escapeHTML(target)}"${code === LANG ? " selected" : ""}>${escapeHTML(LANG_NATIVE[code])}</option>`;
+    }).join("");
+    const label = tr("switcher.label");
+    return `<div class="lang-switch"><label class="lang-label" for="lang-select" aria-label="${escapeHTML(label)}">` +
+      '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">' +
+      '<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.6"/>' +
+      '<path d="M3 12h18M12 3c2.6 2.4 4 5.5 4 9s-1.4 6.6-4 9c-2.6-2.4-4-5.5-4-9s1.4-6.6 4-9z" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>' +
+      `<span>${escapeHTML(LANG_NATIVE[LANG] || LANG)}</span></label>` +
+      `<select id="lang-select" class="lang-select" data-i18n-switch aria-label="${escapeHTML(label)}">${options}</select></div>`;
+  }
+
+  // Category values are stored in English in the database. Filtering, URLs and
+  // API payloads keep the English value; only the visible label is translated.
+  // Unknown categories fall back to the raw value instead of showing the key.
+  function categoryLabel(value) {
+    if (value === "All") return tr("catalog.all_option");
+    const key = "category." + value;
+    return UI[key] !== undefined ? UI[key] : value;
+  }
 
   function productIdFromPath() {
-    const match = location.pathname.match(/^\/product\/(.+?)\/?$/);
+    const match = location.pathname.match(/^\/(?:fr|de|it|es|zh)?\/?product\/(.+?)\/?$/);
     if (!match) return "";
     try {
       return decodeURIComponent(match[1]);
@@ -67,13 +128,7 @@
   let isAdminAuthed = false;
   let apiOnline = false;
 
-  const PRODUCT_QA = [
-    ["Are these products authentic?", "No. These are replica products and are not sold as authentic branded goods."],
-    ["Can every product be scanned in the Sephora app?", "No. Sephora app scanning is not guaranteed for these products."],
-    ["How does the order process work?", "Add products, shades and quantities to the cart, create an order number, then confirm availability and the Alibaba payment link through WhatsApp."],
-    ["How long does delivery take?", "Goods are normally sent to the forwarder within three working days after payment. Forwarder delivery is usually 12 to 15 days."],
-    ["What happens if goods are damaged during transportation?", "A replacement can be sent with the next order or the damaged item cost can be refunded after confirmation."],
-  ];
+  const PRODUCT_QA = [1, 2, 3, 4, 5].map((i) => [tr("faq.q" + i), tr("faq.a" + i)]);
 
   function readJSON(key, fallback) {
     try {
@@ -88,6 +143,7 @@
   }
 
   async function apiFetch(path, options = {}) {
+    if (path.startsWith("/api/")) path = LANG_PREFIX + path;
     const response = await fetch(path, {
       credentials: "same-origin",
       cache: "no-store",
@@ -107,6 +163,7 @@
   }
 
   async function apiFile(path, payload) {
+    if (path.startsWith("/api/")) path = LANG_PREFIX + path;
     const response = await fetch(path, {
       credentials: "same-origin",
       cache: "no-store",
@@ -145,7 +202,7 @@
     for (const file of selectedFiles) {
       formData.append("files", file, file.name);
     }
-    const response = await fetch("/api/uploads/images", {
+    const response = await fetch(api("/api/uploads/images"), {
       method: "POST",
       credentials: "same-origin",
       cache: "no-store",
@@ -471,8 +528,8 @@
             <span class="suggest-thumb">${p.image ? `<img src="${escapeHTML(p.image)}" alt="${escapeHTML(p.name)}" loading="lazy" decoding="async">` : escapeHTML(p.brand.slice(0, 2))}</span>
             <span><strong>${escapeHTML(p.name)}</strong><small>${escapeHTML(p.brand)}</small></span>
           </button>`).join("")}
-        ${matchingBrands.map((brand) => `<button type="button" data-filter-brand="${escapeHTML(brand)}"><span class="suggest-chip">Brand</span><span>${escapeHTML(brand)}</span></button>`).join("")}
-        ${matchingCategories.map((category) => `<button type="button" data-filter-category="${escapeHTML(category)}"><span class="suggest-chip">Category</span><span>${escapeHTML(category)}</span></button>`).join("")}
+        ${matchingBrands.map((brand) => `<button type="button" data-filter-brand="${escapeHTML(brand)}"><span class="suggest-chip">${tr("catalog.brand")}</span><span>${escapeHTML(brand)}</span></button>`).join("")}
+        ${matchingCategories.map((category) => `<button type="button" data-filter-category="${escapeHTML(category)}"><span class="suggest-chip">${tr("catalog.category")}</span><span>${escapeHTML(category)}</span></button>`).join("")}
       </div>`;
   }
 
@@ -480,13 +537,13 @@
     const chips = [];
     if (state.newArrivals) chips.push({ label: "New arrivals", key: "new" });
     if (state.search.trim()) chips.push({ label: `Search: ${state.search.trim()}`, key: "search" });
-    if (state.brand !== "All") chips.push({ label: `Brand: ${state.brand}`, key: "brand" });
-    if (state.category !== "All") chips.push({ label: `Category: ${state.category}`, key: "category" });
+    if (state.brand !== "All") chips.push({ label: tr("catalog.filter_brand", { value: state.brand }), key: "brand" });
+    if (state.category !== "All") chips.push({ label: tr("catalog.filter_category", { value: categoryLabel(state.category) }), key: "category" });
     if (!chips.length) return "";
     return `
       <div class="filter-chips">
         ${chips.map((chip) => `<button type="button" data-clear-filter="${chip.key}">${escapeHTML(chip.label)} <span>X</span></button>`).join("")}
-        <button type="button" data-clear-filter="all">Clear all</button>
+        <button type="button" data-clear-filter="all">${tr("catalog.clear_all")}</button>
       </div>`;
   }
 
@@ -498,8 +555,8 @@
     if (!options.includes(state.quickAddColor)) state.quickAddColor = options[0];
     return `
       <div class="quick-add-backdrop" data-quick-backdrop>
-        <section class="quick-add-modal" role="dialog" aria-modal="true" aria-label="Quick add ${escapeHTML(product.name)}">
-          <button class="quick-close" type="button" data-close-quick-add aria-label="Close">X</button>
+        <section class="quick-add-modal" role="dialog" aria-modal="true" aria-label="${tr("catalog.quick_add")} ${escapeHTML(product.name)}">
+          <button class="quick-close" type="button" data-close-quick-add aria-label="${tr("cart.remove")}">X</button>
           <div class="quick-product">
             <div class="thumb">${product.image ? `<img src="${escapeHTML(product.image)}" alt="${escapeHTML(product.name)}" loading="eager" decoding="async">` : escapeHTML(product.brand.slice(0, 2))}</div>
             <div>
@@ -511,7 +568,7 @@
             <span>Choose shade / type</span>
             <div class="swatches">${options.map((option) => `<button type="button" class="swatch ${option === state.quickAddColor ? "active" : ""}" data-quick-color="${escapeHTML(option)}">${escapeHTML(option)}</button>`).join("")}</div>
           </label>
-          <label class="field"><span>Quantity</span><input type="number" min="1" value="${state.quickAddQty}" data-action="quick-qty"></label>
+          <label class="field"><span>${tr("cart.quantity")}</span><input type="number" min="1" value="${state.quickAddQty}" data-action="quick-qty"></label>
           <button class="primary" type="button" data-quick-add-submit="${escapeHTML(product.id)}">Add to cart</button>
         </section>
       </div>`;
@@ -537,7 +594,7 @@
   }
 
   function productPath(id) {
-    return `/product/${encodeURIComponent(id)}`;
+    return localized(`/product/${encodeURIComponent(id)}`);
   }
 
   function setMeta(selector, attribute, value) {
@@ -620,7 +677,7 @@
   }
 
   function collectionPath(field, value) {
-    return `/?${new URLSearchParams({ [field]: value })}`;
+    return localized(`/?${new URLSearchParams({ [field]: value })}`);
   }
 
   function updateCatalogUrl(replace = false) {
@@ -655,7 +712,7 @@
     return `
       <div class="cart-fly" aria-live="polite">
         <div class="cart-fly-image">${productImage(state.cartFeedback, "eager")}</div>
-        <div><strong>Added to cart</strong><span>${escapeHTML(state.cartFeedback.name)}</span></div>
+        <div><strong>${tr("cart.added")}</strong><span>${escapeHTML(state.cartFeedback.name)}</span></div>
       </div>`;
   }
 
@@ -663,16 +720,17 @@
     document.getElementById("app").innerHTML = `
       <div class="app">
         <header class="topbar">
-          <a class="brand" href="/" data-view="catalog"><span class="brand-mark">L</span><span>Luxe Trade Catalog</span></a>
+          <a class="brand" href="${localized("/")}" data-view="catalog"><span class="brand-mark">L</span><span>${tr("brand.name")}</span></a>
           <nav class="nav">
-            <button class="${state.view === "catalog" ? "active" : ""}" data-view="catalog">Products</button>
-            <button class="${state.view === "admin" ? "active" : ""}" data-view="admin">Admin</button>
-            <button class="cart-pill ${state.view === "cart" ? "active" : ""} ${state.cartFeedback ? "cart-bump" : ""}" data-view="cart">Cart <span class="cart-count">${cartCount()}</span></button>
+            <button class="${state.view === "catalog" ? "active" : ""}" data-view="catalog">${tr("nav.products")}</button>
+            <button class="${state.view === "admin" ? "active" : ""}" data-view="admin">${tr("nav.admin")}</button>
+            <button class="cart-pill ${state.view === "cart" ? "active" : ""} ${state.cartFeedback ? "cart-bump" : ""}" data-view="cart">${tr("nav.cart")} <span class="cart-count">${cartCount()}</span></button>
+            ${langSwitcherHTML()}
           </nav>
         </header>
         ${content}
         ${state.view === "admin" && state.adminProductFeedback ? `<div class="admin-product-feedback" role="status">${escapeHTML(state.adminProductFeedback)}</div>` : ""}
-        ${state.view === "catalog" || state.view === "detail" ? '<footer class="site-footer"><a href="/">Product catalog</a><a href="/ordering">Ordering &amp; delivery</a><a href="/sitemap.xml">Sitemap</a><span>Prices in USD. Availability confirmed by supplier.</span></footer>' : ""}
+        ${state.view === "catalog" || state.view === "detail" ? `<footer class="site-footer"><a href="${localized("/")}">${tr("footer.catalog")}</a><a href="${localized("/ordering")}">${tr("footer.ordering")}</a><a href="/sitemap.xml">${tr("footer.sitemap")}</a><span>${tr("footer.note")}</span></footer>` : ""}
         ${cartFeedbackHTML()}
         ${quickAddModalHTML()}
       </div>`;
@@ -680,7 +738,7 @@
 
   function render() {
     if (state.loading) {
-      layout(`<main class="content"><div class="empty">Loading catalog...</div></main>`);
+      layout(`<main class="content"><div class="empty">${tr("catalog.loading")}</div></main>`);
       return;
     }
     updatePageMetadata();
@@ -710,25 +768,25 @@
       ${brandRailHTML(visibleProducts)}
       <div class="catalog-sticky">
         <section class="toolbar" id="products">
-          <label class="filter-field search-field"><span>Search</span><input class="search" data-action="search" placeholder="Search brand, product..." value="${escapeHTML(state.search)}">${searchSuggestions()}</label>
-          <button type="button" class="new-arrivals ${state.newArrivals ? "active" : ""}" data-new-arrivals aria-pressed="${state.newArrivals}">NEW ARRIVALS</button>
-          <label class="filter-field"><span>Brand</span><select data-action="brand">${brands().map((b) => `<option ${b === state.brand ? "selected" : ""}>${escapeHTML(b)}</option>`).join("")}</select></label>
-          <label class="filter-field"><span>Category</span><select data-action="category">${categories().map((c) => `<option ${c === state.category ? "selected" : ""}>${escapeHTML(c)}</option>`).join("")}</select></label>
-          <label class="filter-field"><span>Sort</span><select data-action="sort">
-            <option value="featured" ${state.sort === "featured" ? "selected" : ""}>Featured</option>
-            <option value="price-low" ${state.sort === "price-low" ? "selected" : ""}>Price low to high</option>
-            <option value="price-high" ${state.sort === "price-high" ? "selected" : ""}>Price high to low</option>
-            <option value="brand" ${state.sort === "brand" ? "selected" : ""}>Brand A-Z</option>
+          <label class="filter-field search-field"><span>${tr("catalog.search")}</span><input class="search" data-action="search" placeholder="${tr("catalog.search_placeholder")}" value="${escapeHTML(state.search)}">${searchSuggestions()}</label>
+          <button type="button" class="new-arrivals ${state.newArrivals ? "active" : ""}" data-new-arrivals aria-pressed="${state.newArrivals}">${tr("catalog.new_arrivals")}</button>
+          <label class="filter-field"><span>${tr("catalog.brand")}</span><select data-action="brand">${brands().map((b) => `<option ${b === state.brand ? "selected" : ""}>${escapeHTML(b === "All" ? tr("catalog.all_option") : b)}</option>`).join("")}</select></label>
+          <label class="filter-field"><span>${tr("catalog.category")}</span><select data-action="category">${categories().map((c) => `<option ${c === state.category ? "selected" : ""}>${escapeHTML(categoryLabel(c))}</option>`).join("")}</select></label>
+          <label class="filter-field"><span>${tr("catalog.sort")}</span><select data-action="sort">
+            <option value="featured" ${state.sort === "featured" ? "selected" : ""}>${tr("catalog.sort_featured")}</option>
+            <option value="price-low" ${state.sort === "price-low" ? "selected" : ""}>${tr("catalog.sort_price_low")}</option>
+            <option value="price-high" ${state.sort === "price-high" ? "selected" : ""}>${tr("catalog.sort_price_high")}</option>
+            <option value="brand" ${state.sort === "brand" ? "selected" : ""}>${tr("catalog.sort_brand")}</option>
           </select></label>
         </section>
         ${activeFilterChips()}
       </div>
       <main class="content">
-        <div class="section-title compact-title"><div><h1>${state.brand !== "All" && state.category === "All" ? `${escapeHTML(state.brand)} Wholesale Beauty Products` : state.category !== "All" && state.brand === "All" ? `${escapeHTML(state.category)} Wholesale Beauty Products` : "Wholesale Beauty Products"}</h1><p>${list.length} matching items</p></div></div>
+        <div class="section-title compact-title"><div><h1>${state.brand !== "All" && state.category === "All" ? tr("catalog.heading_value", { value: escapeHTML(state.brand) }) : state.category !== "All" && state.brand === "All" ? tr("catalog.heading_value", { value: escapeHTML(categoryLabel(state.category)) }) : tr("catalog.heading")}</h1><p>${tr("catalog.matching_items", { n: list.length })}</p></div></div>
         <div class="grid">
           ${list.map((product, index) => productCard(product, index)).join("")}
         </div>
-        <nav class="collection-links" aria-label="Categories">${categories().filter((value) => value !== "All").map((value) => `<a href="${escapeHTML(collectionPath("category", value))}" data-filter-category="${escapeHTML(value)}">${escapeHTML(value)}</a>`).join("")}</nav>
+        <nav class="collection-links" aria-label="${tr("catalog.categories")}">${categories().filter((value) => value !== "All").map((value) => `<a href="${escapeHTML(collectionPath("category", value))}" data-filter-category="${escapeHTML(value)}">${escapeHTML(categoryLabel(value))}</a>`).join("")}</nav>
         ${qaSection()}
       </main>`);
   }
@@ -741,13 +799,13 @@
     }, new Map());
     const brandItems = brands().filter((brand) => brand !== "All");
     return `
-      <aside class="brand-rail" aria-label="Brand filter">
-        <div class="brand-rail-title">Brands</div>
+      <aside class="brand-rail" aria-label="${tr("catalog.brand_filter")}">
+        <div class="brand-rail-title">${tr("catalog.brands")}</div>
         <button class="${state.brand === "All" ? "active" : ""}" data-clear-filter="brand">
-          <span>All</span><em>${visibleProducts.length}</em>
+          <span>${tr("catalog.all")}</span><em>${visibleProducts.length}</em>
         </button>
         ${brandItems.map((brand) => `
-          <a href="${escapeHTML(collectionPath("brand", brand))}" class="${state.brand === brand ? "active" : ""}" data-filter-brand="${escapeHTML(brand)}" title="Show ${escapeHTML(brand)} products">
+          <a href="${escapeHTML(collectionPath("brand", brand))}" class="${state.brand === brand ? "active" : ""}" data-filter-brand="${escapeHTML(brand)}" title="${tr("catalog.show_value", { value: escapeHTML(brand) })}">
             <span>${escapeHTML(brand)}</span><em>${counts.get(brand) || 0}</em>
           </a>`).join("")}
       </aside>`;
@@ -757,24 +815,24 @@
     const options = shadeOptions(p);
     return `
       <article class="card">
-        <a class="product-image" href="${escapeHTML(productPath(p.id))}" data-detail="${escapeHTML(p.id)}" aria-label="View ${escapeHTML(p.name)}">${productImage(p, index < 5 ? "eager" : "lazy")}</a>
+        <a class="product-image" href="${escapeHTML(productPath(p.id))}" data-detail="${escapeHTML(p.id)}" aria-label="${tr("catalog.view", { name: escapeHTML(p.name) })}">${productImage(p, index < 5 ? "eager" : "lazy")}</a>
         <div class="card-body">
           <div class="meta">
-            <a class="tag tag-button" href="${escapeHTML(collectionPath("brand", p.brand))}" data-filter-brand="${escapeHTML(p.brand)}" title="Show all ${escapeHTML(p.brand)} products">${escapeHTML(p.brand)}</a>
-            <a class="tag tag-button" href="${escapeHTML(collectionPath("category", p.category))}" data-filter-category="${escapeHTML(p.category)}" title="Show all ${escapeHTML(p.category)} products">${escapeHTML(p.category)}</a>
+            <a class="tag tag-button" href="${escapeHTML(collectionPath("brand", p.brand))}" data-filter-brand="${escapeHTML(p.brand)}" title="${tr("catalog.show_all", { value: escapeHTML(p.brand) })}">${escapeHTML(p.brand)}</a>
+            <a class="tag tag-button" href="${escapeHTML(collectionPath("category", p.category))}" data-filter-category="${escapeHTML(p.category)}" title="${tr("catalog.show_all", { value: escapeHTML(categoryLabel(p.category)) })}">${escapeHTML(categoryLabel(p.category))}</a>
           </div>
-          <h3><a class="product-title-link" href="${escapeHTML(productPath(p.id))}" data-detail="${escapeHTML(p.id)}">${escapeHTML(p.name)}</a>${p.is_best_seller ? ' <span class="best-seller">best seller</span>' : ""}</h3>
+          <h3><a class="product-title-link" href="${escapeHTML(productPath(p.id))}" data-detail="${escapeHTML(p.id)}">${escapeHTML(p.name)}</a>${p.is_best_seller ? ` <span class="best-seller">${tr("catalog.best_seller")}</span>` : ""}</h3>
           <p class="desc">${escapeHTML(p.description)}</p>
-          <div class="card-signals"><span>${options.length} shade${options.length === 1 ? "" : "s"}</span></div>
+          <div class="card-signals"><span>${tr(options.length === 1 ? "catalog.shade" : "catalog.shades", { n: options.length })}</span></div>
           ${cartStatusForProduct(p.id)}
-          <div class="price-row"><span class="price">${money(p.price)}</span><button class="primary quick-button" data-quick-add="${escapeHTML(p.id)}">Quick add</button></div>
+          <div class="price-row"><span class="price">${money(p.price)}</span><button class="primary quick-button" data-quick-add="${escapeHTML(p.id)}">${tr("catalog.quick_add")}</button></div>
         </div>
       </article>`;
   }
 
   function renderDetail() {
     const p = products.find((item) => item.id === state.detailId && item.published !== false && !item.archived_at);
-    if (!p) return layout('<main class="content"><h1>Product not found</h1><p>This product is no longer available.</p><a href="/">Browse products</a></main>');
+    if (!p) return layout(`<main class="content"><h1>${tr("product.not_found")}</h1><p>${tr("product.unavailable")}</p><a href="${localized("/")}">${tr("product.browse_products")}</a></main>`);
     const options = shadeOptions(p);
     if (!options.includes(state.selectedColor)) state.selectedColor = options[0];
     const images = productImages(p);
@@ -784,12 +842,12 @@
     const sameCategory = products.filter((item) => item.published !== false && !used.has(item.id) && item.category === p.category).slice(0, 4);
     layout(`
       <main class="detail">
-        <button class="ghost" data-view="catalog">Back to products</button>
+        <button class="ghost" data-view="catalog">${tr("product.browse_products")}</button>
         <div class="detail-layout" style="margin-top:18px;">
           <div class="gallery">
             <div class="product-image">${productImageByUrl(p, state.selectedImage, "eager")}</div>
             ${images.length > 1 ? `<div class="thumb-strip">${images.map((image, index) => `
-              <button class="gallery-thumb ${image === state.selectedImage ? "active" : ""}" data-image-select="${escapeHTML(image)}" aria-label="Product image ${index + 1}">
+              <button class="gallery-thumb ${image === state.selectedImage ? "active" : ""}" data-image-select="${escapeHTML(image)}" aria-label="${tr("product.information")} ${index + 1}">
                 ${productImageByUrl(p, image)}
               </button>`).join("")}</div>` : ""}
           </div>
@@ -799,25 +857,25 @@
             <p class="price">${money(p.price)}</p>
             ${productInformation(p)}
             <div class="detail-panel">
-              <h3>Choose shade / type</h3>
+              <h3>${tr("product.shade_options")}</h3>
               <div class="swatches">${options.map((c) => `<button class="swatch ${c === state.selectedColor ? "active" : ""}" data-color="${escapeHTML(c)}">${escapeHTML(c)}</button>`).join("")}</div>
               <div class="form-row single-field">
-                <label>Quantity<input type="number" min="1" value="${state.qty}" data-action="qty"></label>
+                <label>${tr("cart.quantity")}<input type="number" min="1" value="${state.qty}" data-action="qty"></label>
               </div>
-              <button class="primary" data-add="${escapeHTML(p.id)}">Add to cart</button>
+              <button class="primary" data-add="${escapeHTML(p.id)}">${tr("nav.cart")}</button>
             </div>
           </section>
         </div>
         ${qaSection()}
-        ${recommendationSection(`More from ${p.brand}`, sameBrand)}
-        ${recommendationSection(`More ${p.category} products`, sameCategory)}
+        ${recommendationSection(`${tr("product.related")}: ${p.brand}`, sameBrand)}
+        ${recommendationSection(`${tr("product.related")}: ${p.category}`, sameCategory)}
       </main>`);
   }
 
   function qaSection() {
     return `
       <section class="qa-panel">
-        <div class="section-title"><div><h2>Q/A</h2><p>Order and delivery notes</p></div></div>
+        <div class="section-title"><div><h2>${tr("faq.title")}</h2><p>${tr("footer.ordering")}</p></div></div>
         <div class="qa-list">
           ${PRODUCT_QA.map(([question, answer]) => `
             <details>
@@ -833,7 +891,7 @@
     if (!text) return "";
     return `
       <section class="product-info-text">
-        <h3>Product information</h3>
+        <h3>${tr("product.information")}</h3>
         <p>${escapeHTML(text)}</p>
       </section>`;
   }
@@ -842,7 +900,7 @@
     if (!items.length) return "";
     return `
       <section class="recommendations">
-        <div class="section-title"><div><h2>${escapeHTML(title)}</h2><p>${items.length} recommended items</p></div></div>
+        <div class="section-title"><div><h2>${escapeHTML(title)}</h2><p>${tr("catalog.matching_items", { n: items.length })}</p></div></div>
         <div class="grid recommendation-grid">${items.map(productCard).join("")}</div>
       </section>`;
   }
@@ -853,31 +911,31 @@
     const grouped = cartGroups(totals.lines);
     layout(`
       <main class="cart-page">
-        <div class="section-title"><div><h2>Demand list</h2><p>${cart.length} selected item${cart.length === 1 ? "" : "s"}</p></div><button class="ghost" data-view="catalog">Continue shopping</button></div>
+        <div class="section-title"><div><h2>${tr("cart.demand_list")}</h2><p>${tr("cart.selected_items", { n: cart.length })}</p></div><button class="ghost" data-view="catalog">${tr("cart.continue_shopping")}</button></div>
         ${cart.length ? `<div class="cart-list">${grouped.map(cartGroup).join("")}</div>
         <div class="cart-summary">
           <div class="panel">
             <h3>Total ${money(totals.total)}</h3>
             <label class="field">
-              <span>Shipping country</span>
+              <span>${tr("cart.shipping_country")}</span>
               <select data-action="shipping-country">
-                <option value="Europe" ${state.shippingCountry === "Europe" ? "selected" : ""}>Europe</option>
-                <option value="United States" ${state.shippingCountry === "United States" ? "selected" : ""}>United States</option>
+                <option value="Europe" ${state.shippingCountry === "Europe" ? "selected" : ""}>${tr("cart.europe")}</option>
+                <option value="United States" ${state.shippingCountry === "United States" ? "selected" : ""}>${tr("cart.usa")}</option>
               </select>
             </label>
             <div class="total-box">
-              <div><span>Product total</span><strong>${money(totals.productTotal)}</strong></div>
-              <div><span>Shipping weight</span><strong>${weight(totals.shippingWeight)}</strong></div>
-              <div><span>SHIPPING COST</span><strong>${money(totals.shipping)}</strong></div>
-              <div><span>TOTAL</span><strong>${money(totals.total)}</strong></div>
+              <div><span>${tr("cart.product_total")}</span><strong>${money(totals.productTotal)}</strong></div>
+              <div><span>${tr("cart.shipping_weight")}</span><strong>${weight(totals.shippingWeight)}</strong></div>
+              <div><span>${tr("cart.shipping_cost")}</span><strong>${money(totals.shipping)}</strong></div>
+              <div><span>${tr("cart.total")}</span><strong>${money(totals.total)}</strong></div>
             </div>
             ${state.orderStatus ? `<div class="notice">${escapeHTML(state.orderStatus)}</div>` : ""}
-            ${unavailable ? `<div class="notice" role="alert">Some cart items are unavailable or have an invalid quantity. Remove them or choose a current shade and a whole-number quantity before ordering.</div>` : !apiOnline ? `<div class="notice" role="alert">Unable to verify the catalog. Refresh the page before ordering.</div>` : ""}
-            <button class="primary" style="width:100%;margin-bottom:10px;" data-create-order ${unavailable || !apiOnline || state.orderSubmitting ? "disabled" : ""}>${state.orderSubmitting ? "Creating order..." : "Create order & Contact Supplier"}</button>
-            <button class="ghost" style="width:100%;" data-clear-cart>Clear cart</button>
-            <p class="small">The order will be saved on the server. WhatsApp will open with the order number only. Current receiving number: ${escapeHTML(whatsappNumber)}.</p>
+            ${unavailable ? `<div class="notice" role="alert">${tr("cart.unavailable")}</div>` : !apiOnline ? `<div class="notice" role="alert">${tr("cart.api_offline")}</div>` : ""}
+            <button class="primary" style="width:100%;margin-bottom:10px;" data-create-order ${unavailable || !apiOnline || state.orderSubmitting ? "disabled" : ""}>${state.orderSubmitting ? tr("cart.creating_order") : tr("cart.create_order")}</button>
+            <button class="ghost" style="width:100%;" data-clear-cart>${tr("cart.clear")}</button>
+            <p class="small">${tr("cart.save_note", { n: escapeHTML(whatsappNumber) })}</p>
           </div>
-        </div>` : `<div class="empty">Your cart is empty. Add products from the catalog first.</div>`}
+        </div>` : `<div class="empty">${tr("cart.empty")}</div>`}
       </main>`);
   }
 
@@ -919,7 +977,7 @@
         <div><strong>${escapeHTML(item.name)}</strong>${!item.available ? `<div class="notice" role="alert">Item or shade unavailable, or quantity invalid</div>` : ""}<div class="small">${escapeHTML(item.color || "Default")} · ${weight(item.weight * item.qty)}</div></div>
         <input type="number" min="1" value="${item.qty}" data-cart-qty="${index}">
         <div><strong>${money(item.qty * item.price)}</strong><div class="small">${money(item.price)} each</div></div>
-        <button class="ghost" data-remove-cart="${index}">Remove</button>
+        <button class="ghost" data-remove-cart="${index}">${tr("cart.remove")}</button>
       </div>`;
   }
 
@@ -1082,7 +1140,7 @@
       }
       const form = new FormData();
       for (const file of state.factoryFiles) form.append("files", file, file.name);
-      const response = await fetch("/api/admin/factory-orders/validate", { method: "POST", credentials: "same-origin", cache: "no-store", body: form });
+      const response = await fetch(api("/api/admin/factory-orders/validate"), { method: "POST", credentials: "same-origin", cache: "no-store", body: form });
       const result = await response.json();
       state.factoryReports = result.files || [];
       state.factoryErrors = result.errors || [];
@@ -1466,7 +1524,7 @@
       state.view = target.dataset.view;
       state.detailId = null;
       if (state.view === "catalog") updateCatalogUrl();
-      else history.pushState({ view: state.view }, "", `/#${state.view}`);
+      else history.pushState({ view: state.view }, "", localized(`/#${state.view}`));
       render();
       return;
     }
@@ -1658,6 +1716,13 @@
 
   document.addEventListener("change", async (event) => {
     const el = event.target;
+    // Language switch: navigate to the same path under the selected language.
+    if (el.hasAttribute("data-i18n-switch")) {
+      const target = el.value;
+      const suffix = location.search + location.hash;
+      window.location.href = target + suffix;
+      return;
+    }
     if (el.hasAttribute("data-factory-files") && !state.factoryBusy) {
       state.factoryFiles.push(...Array.from(el.files || []));
       resetFactoryValidation();
@@ -1771,7 +1836,7 @@
       const data = Object.fromEntries(new FormData(orderDownloadForm).entries());
       const orderNo = String(data.orderNo || "").trim();
       if (!orderNo) return;
-      window.location.href = `/api/orders/${encodeURIComponent(orderNo)}/excel`;
+      window.location.href = api(`/api/orders/${encodeURIComponent(orderNo)}/excel`);
       return;
     }
 

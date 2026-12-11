@@ -17,6 +17,7 @@ import re
 from email import policy
 from email.parser import BytesParser
 import factory_orders
+import i18n
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -53,8 +54,10 @@ TRUST_PROXY = os.environ.get("TRUST_PROXY", "0") == "1"
 HTTPS_ENABLED = os.environ.get("HTTPS", "0") == "1"
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "https://bebeauty.top").rstrip("/")
 
+i18n.load(ROOT / "i18n")
+
 SEO_SITE_NAME = "BeBeauty Wholesale Catalog"
-ASSET_VERSION = "20261119-shade-export"
+ASSET_VERSION = "20261205-i18n6"
 FACTORY_UPLOAD_LOCK = threading.Lock()
 SEO_HOME_DESCRIPTION = (
     "Browse wholesale cosmetics and beauty products by brand, category, "
@@ -245,8 +248,17 @@ def clear_login_failures(conn, ip, username):
     conn.execute("DELETE FROM login_failures WHERE ip = ? AND username = ?", (ip, login_key(username)))
 
 
-def product_from_row(row):
+def conn_or_none():
+    """Return the thread-local connection if one is open, else None."""
+    return getattr(_local, "conn", None)
+
+
+def product_from_row(row, *, translate=True):
     product = dict(row)
+    if translate and i18n.get_lang() != i18n.DEFAULT_LANG:
+        trans = i18n.translation_for(conn_or_none(), product.get("id"), i18n.get_lang())
+        if trans:
+            product = i18n.translated_product(product, trans)
     product["published"] = bool(product.get("published"))
     product["archived_at"] = int(product.get("archived_at") or 0)
     product["price"] = float(product.get("price") or 0)
@@ -268,7 +280,8 @@ def product_from_row(row):
 
 
 def product_page_url(product_id):
-    return f"{PUBLIC_BASE_URL}/product/{quote(str(product_id), safe='')}"
+    path = f"/product/{quote(str(product_id), safe='')}"
+    return PUBLIC_BASE_URL + i18n.localize_path(path)
 
 
 def absolute_media_url(value):
@@ -283,7 +296,13 @@ def absolute_media_url(value):
 
 def media_src(value):
     url = absolute_media_url(value)
-    return url[len(PUBLIC_BASE_URL):] if url.startswith(PUBLIC_BASE_URL + '/') else url
+    path = url[len(PUBLIC_BASE_URL):] if url.startswith(PUBLIC_BASE_URL + '/') else url
+    # Use a derived WebP twin when one exists for an uploaded image.
+    # The original upload is never modified or removed.
+    if path.startswith('/src/assets/uploads/') and path.lower().endswith(('.png', '.jpg', '.jpeg')):
+        if (UPLOAD_DIR / (Path(path).stem + '.webp')).is_file():
+            return path[:path.rfind('.')] + '.webp'
+    return path
 
 
 def seo_description(product):
@@ -292,13 +311,22 @@ def seo_description(product):
         part
         for part in [
             str(product.get("name") or "").strip(),
-            f"by {str(product.get('brand') or '').strip()}" if product.get("brand") else "",
+            f"{i18n.t('product.by')} {str(product.get('brand') or '').strip()}" if product.get("brand") else "",
         ]
         if part
     )
-    suffix = "Wholesale beauty catalog with shade selection and order-number confirmation."
+    suffix = i18n.t("seo.description_suffix")
     text = ". ".join(part.rstrip(".") for part in [identity, description, suffix] if part)
     return text[:157].rstrip(" ,.;") + "."
+
+
+def lang_nav_and_meta(path):
+    """Return (hreflang_tags, switcher_html) for the current request path."""
+    prefix = i18n.url_prefix()
+    bare = path[len(prefix):] if prefix and path.startswith(prefix) else path
+    if not bare.startswith("/"):
+        bare = "/" + bare
+    return i18n.build_hreflang(PUBLIC_BASE_URL, bare), i18n.language_switcher(bare)
 
 
 def seo_json(data):
@@ -306,16 +334,18 @@ def seo_json(data):
 
 
 def build_product_page(product, related_products):
-    name = str(product.get("name") or product.get("sku") or "Wholesale beauty product")
-    brand = str(product.get("brand") or "Unbranded")
-    category = str(product.get("category") or "Cosmetics")
+    name = str(product.get("name") or product.get("sku") or i18n.t("seo.product_fallback"))
+    brand = str(product.get("brand") or i18n.t("seo.unbranded"))
+    category = str(product.get("category") or i18n.t("seo.cosmetics"))
     sku = str(product.get("sku") or product.get("id") or "")
     description = seo_description(product)
     canonical = product_page_url(product.get("id") or sku)
+    bare_path = f"/product/{quote(str(product.get('id') or sku), safe='')}"
+    hreflang_tags, switcher = lang_nav_and_meta(bare_path)
     image = absolute_media_url(product.get("image"))
     images = [absolute_media_url(item) for item in product.get("images") or []]
     images = [item for item in dict.fromkeys([image, *images]) if item]
-    title = f"{name} Wholesale | BeBeauty"
+    title = i18n.t("product.wholesale_title", name=name) + " | " + i18n.t("title.suffix")
     price = f"{float(product.get('price') or 0):.2f}"
 
     product_schema = {
@@ -349,8 +379,8 @@ def build_product_page(product, related_products):
             {
                 "@type": "ListItem",
                 "position": 1,
-                "name": "Wholesale beauty products",
-                "item": f"{PUBLIC_BASE_URL}/",
+                "name": i18n.t("product.breadcrumb_home"),
+                "item": PUBLIC_BASE_URL + i18n.localize_path("/"),
             },
             {
                 "@type": "ListItem",
@@ -361,6 +391,10 @@ def build_product_page(product, related_products):
             {"@type": "ListItem", "position": 3, "name": name, "item": canonical},
         ],
     }
+    if i18n.get_lang() == i18n.DEFAULT_LANG:
+        faq_pairs = SEO_FAQ
+    else:
+        faq_pairs = [(i18n.t(f"faq.q{i}"), i18n.t(f"faq.a{i}")) for i in range(1, 6)]
     faq_schema = {
         "@context": "https://schema.org",
         "@type": "FAQPage",
@@ -370,7 +404,7 @@ def build_product_page(product, related_products):
                 "name": question,
                 "acceptedAnswer": {"@type": "Answer", "text": answer},
             }
-            for question, answer in SEO_FAQ
+            for question, answer in faq_pairs
         ],
     }
     related_html = "".join(
@@ -385,7 +419,7 @@ def build_product_page(product, related_products):
         else ""
     )
     return f"""<!doctype html>
-<html lang="en">
+<html lang="{i18n.get_lang()}">
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -394,8 +428,7 @@ def build_product_page(product, related_products):
     <meta name="description" content="{html.escape(description, quote=True)}">
     <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
     <link rel="canonical" href="{html.escape(canonical, quote=True)}">
-    <link rel="alternate" hreflang="en" href="{html.escape(canonical, quote=True)}">
-    <link rel="alternate" hreflang="x-default" href="{html.escape(canonical, quote=True)}">
+    {hreflang_tags}
     <meta property="og:type" content="product">
     <meta property="og:site_name" content="{html.escape(SEO_SITE_NAME, quote=True)}">
     <meta property="og:title" content="{html.escape(title, quote=True)}">
@@ -407,26 +440,28 @@ def build_product_page(product, related_products):
     <script type="application/ld+json">{seo_json(product_schema)}</script>
     <script type="application/ld+json">{seo_json(breadcrumb_schema)}</script>
     <script type="application/ld+json">{seo_json(faq_schema)}</script>
+    {_i18n_data_block()}
   </head>
   <body>
     <div id="app">
       <main class="detail seo-product">
-        <nav aria-label="Breadcrumb"><a href="/">Wholesale beauty products</a> / <a href="{html.escape(collection_url('brand', brand), quote=True)}">{html.escape(brand)}</a></nav>
+        {switcher}
+        <nav aria-label="Breadcrumb"><a href="{html.escape(i18n.localize_path('/'), quote=True)}">{html.escape(i18n.t('product.breadcrumb_home'))}</a> / <a href="{html.escape(collection_url('brand', brand), quote=True)}">{html.escape(brand)}</a></nav>
         <article class="detail-layout">
           <div class="gallery"><div class="product-image">{image_html}</div></div>
           <section>
             <p>{html.escape(brand)} · {html.escape(category)}</p>
             <h1>{html.escape(name)}</h1>
             <p class="price">${price}</p>
-            <h2>Product information</h2>
+            <h2>{i18n.t('product.information')}</h2>
             <p>{html.escape(str(product.get("description") or description))}</p>
-            <h2>Shade / type options</h2>
+            <h2>{i18n.t('product.shade_options')}</h2>
             <ul>{''.join(f'<li>{html.escape(str(shade))}</li>' for shade in product.get('colors', []))}</ul>
-            <p><a href="/#products">Browse the wholesale catalog</a></p>
+            <p><a href="{html.escape(i18n.localize_path('/') + '#products', quote=True)}">{i18n.t('product.browse_catalog')}</a></p>
           </section>
         </article>
         {faq_html()}
-        <section><h2>Related wholesale products</h2><ul>{related_html}</ul></section>
+        <section><h2>{i18n.t('product.related')}</h2><ul>{related_html}</ul></section>
       </main>
       {public_footer()}
     </div>
@@ -437,37 +472,71 @@ def build_product_page(product, related_products):
 
 
 def collection_url(field, value):
-    return f"{PUBLIC_BASE_URL}/?{urlencode({field: value})}"
+    return PUBLIC_BASE_URL + i18n.localize_path("/") + f"?{urlencode({field: value})}"
 
 
 def faq_html():
-    return '<section class="qa-panel"><h2>Ordering questions</h2><div class="qa-list">' + ''.join(
+    if i18n.get_lang() == i18n.DEFAULT_LANG:
+        pairs = SEO_FAQ
+    else:
+        pairs = [(i18n.t(f"faq.q{i}"), i18n.t(f"faq.a{i}")) for i in range(1, 6)]
+    return f'<section class="qa-panel"><h2>{i18n.t("faq.title")}</h2><div class="qa-list">' + ''.join(
         f'<details><summary>{html.escape(question)}</summary><p>{html.escape(answer)}</p></details>'
-        for question, answer in SEO_FAQ
+        for question, answer in pairs
     ) + '</div></section>'
 
 
 def public_footer():
-    return ('<footer class="site-footer"><a href="/">Product catalog</a>'
-            '<a href="/ordering">Ordering &amp; delivery</a>'
-            '<a href="/sitemap.xml">Sitemap</a><span>Prices in USD. Availability confirmed by supplier.</span></footer>')
+    base = i18n.localize_path("/")
+    return ('<footer class="site-footer">'
+            f'<a href="{base}">{i18n.t("footer.catalog")}</a>'
+            f'<a href="{i18n.localize_path("/ordering")}">{i18n.t("footer.ordering")}</a>'
+            f'<a href="/sitemap.xml">{i18n.t("footer.sitemap")}</a>'
+            f'<span>{i18n.t("footer.note")}</span></footer>')
 
 
-def public_page(title, description, canonical, body, schema, *, indexable=True, app=True):
+def _ui_for_client():
+    """UI strings for the current language, for client-side rendering."""
+    return i18n.ui_for_client()
+
+
+def _i18n_data_block():
+    """Dictionary handed to app.js as a JSON data block.
+
+    A normal inline <script> would be blocked by the site CSP (script-src 'self',
+    no 'unsafe-inline'). A type="application/json" block is never executed, so
+    CSP does not apply and app.js can read it with JSON.parse.
+    """
+    payload = {
+        "lang": i18n.get_lang(),
+        "ui": _ui_for_client(),
+        "languages": {code: meta["native"] for code, meta in i18n.LANGUAGES.items()},
+    }
+    # "</" must not appear inside the block or the parser would end it early.
+    text = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+    return f'<script type="application/json" id="i18n-data">{text}</script>'
+
+
+def public_page(title, description, canonical, body, schema, *, indexable=True, app=True, path=None):
     robots = 'index,follow,max-image-preview:large,max-snippet:-1' if indexable else 'noindex,follow'
     script = f'<script src="/src/app.js?v={ASSET_VERSION}" defer></script>' if app else ''
+    bare = path or "/"
+    hreflang_tags, switcher = lang_nav_and_meta(bare)
+    base = i18n.localize_path("/")
     return f'''<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="{i18n.get_lang()}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{html.escape(title)}</title><meta name="description" content="{html.escape(description, quote=True)}">
 <meta name="robots" content="{robots}"><link rel="canonical" href="{html.escape(canonical, quote=True)}">
-<meta property="og:type" content="website"><meta property="og:site_name" content="{SEO_SITE_NAME}">
+{hreflang_tags}
+<meta property="og:type" content="website"><meta property="og:site_name" content="{html.escape(i18n.t('seo.site_name'), quote=True)}">
 <meta property="og:title" content="{html.escape(title, quote=True)}"><meta property="og:description" content="{html.escape(description, quote=True)}">
 <meta property="og:url" content="{html.escape(canonical, quote=True)}"><meta name="twitter:card" content="summary">
 <link rel="sitemap" type="application/xml" href="/sitemap.xml">
 <link rel="stylesheet" href="/src/styles.css?v={ASSET_VERSION}">
+{_i18n_data_block()}
 <script type="application/ld+json">{seo_json(schema)}</script></head>
-<body><div id="app"><div class="app"><header class="topbar"><a class="brand" href="/">Luxe Trade Catalog</a>
-<nav class="nav"><a href="/">Products</a><a href="/ordering">Ordering</a><a href="/#cart">Cart</a></nav></header>
+<body><div id="app"><div class="app"><header class="topbar"><a class="brand" href="{base}">{i18n.t('brand.name')}</a>
+<nav class="nav"><a href="{base}">{i18n.t('nav.products')}</a><a href="{i18n.localize_path('/ordering')}">{i18n.t('nav.ordering')}</a><a href="{base}#cart">{i18n.t('nav.cart')}</a>{switcher}</nav></header>
 {body}{public_footer()}</div></div>{script}</body></html>'''
 
 
@@ -478,10 +547,11 @@ def collection_identity(query):
     indexable = len(active) <= 1 and not any(key not in ('brand', 'category') for key in query)
     if len(active) == 1 and indexable:
         key, value = active[0]
-        return (f'{value} Wholesale Beauty Products',
-                f'Browse {value} wholesale beauty products, USD prices, shade options and product images. Confirm availability with the supplier before payment.',
+        return (i18n.t("catalog.collection_heading", value=value),
+                i18n.t("seo.collection_description", value=value),
                 collection_url(key, value), True)
-    return ('Wholesale Beauty Products', SEO_HOME_DESCRIPTION, PUBLIC_BASE_URL + '/', indexable)
+    return (i18n.t("catalog.wholesale_beauty"), i18n.t("seo.home_description"),
+            PUBLIC_BASE_URL + i18n.localize_path("/"), indexable)
 
 
 def build_catalog_page(products, query):
@@ -503,19 +573,21 @@ def build_catalog_page(products, query):
         image = absolute_media_url(item.get('image'))
         picture = (f'<img src="{html.escape(media_src(image), quote=True)}" alt="{html.escape(str(item["name"]), quote=True)}" '
                    f'width="395" height="395" loading="{"eager" if index < 5 else "lazy"}" decoding="async">') if image else ''
-        tags = ''.join(f'<a class="tag" href="{html.escape(collection_url(key, item[key]), quote=True)}">{html.escape(str(item[key]))}</a>' for key in ('brand', 'category') if item.get(key))
+        tags = ''.join(f'<a class="tag" href="{html.escape(collection_url(key, item[key]), quote=True)}">{html.escape(i18n.category_label(item[key]) if key == "category" else str(item[key]))}</a>' for key in ('brand', 'category') if item.get(key))
         cards.append(f'<article class="card"><a class="product-image" href="{url}">{picture}</a><div class="card-body">'
                      f'<div class="meta">{tags}</div><h3><a class="product-title-link" href="{url}">{name}</a></h3>'
                      f'<p class="desc">{html.escape(str(item.get("description") or ""))}</p>'
-                     f'<div class="price-row"><span class="price">${item["price"]:.2f}</span><a href="{url}">View product</a></div></div></article>')
+                     f'<div class="price-row"><span class="price">${item["price"]:.2f}</span><a href="{url}">{i18n.t("catalog.view_product")}</a></div></div></article>')
     brands = sorted({p['brand'] for p in products if p.get('brand') and p['brand'] != 'All'}, key=str.casefold)
     categories = sorted({p['category'] for p in products if p.get('category') and p['category'] != 'All'}, key=str.casefold)
-    rail = '<aside class="brand-rail" aria-label="Brands"><div class="brand-rail-title">Brands</div><a href="/">All</a>' + ''.join(
-        f'<a href="{html.escape(collection_url("brand", value), quote=True)}">{html.escape(value)}</a>' for value in brands) + '</aside>'
-    category_links = ''.join(f'<a href="{html.escape(collection_url("category", value), quote=True)}">{html.escape(value)}</a>' for value in categories)
+    rail = (f'<aside class="brand-rail" aria-label="{i18n.t("catalog.brands")}">'
+            f'<div class="brand-rail-title">{i18n.t("catalog.brands")}</div>'
+            f'<a href="{i18n.localize_path("/")}">{i18n.t("catalog.all")}</a>' + ''.join(
+        f'<a href="{html.escape(collection_url("brand", value), quote=True)}">{html.escape(value)}</a>' for value in brands) + '</aside>')
+    category_links = ''.join(f'<a href="{html.escape(collection_url("category", value), quote=True)}">{html.escape(i18n.category_label(value))}</a>' for value in categories)
     body = (rail + '<main class="content seo-catalog"><div class="section-title compact-title">'
-            f'<div><h1>{html.escape(heading)}</h1><p>{len(visible)} matching items</p></div></div>'
-            f'<div class="grid">{"".join(cards)}</div><nav class="collection-links" aria-label="Categories">{category_links}</nav>'
+            f'<div><h1>{html.escape(heading)}</h1><p>{i18n.t("catalog.matching_items", n=len(visible))}</p></div></div>'
+            f'<div class="grid">{"".join(cards)}</div><nav class="collection-links" aria-label="{i18n.t("catalog.category")}">{category_links}</nav>'
             f'{faq_html()}</main>')
     schema = {'@context': 'https://schema.org', '@graph': [
         {'@type': 'Organization', '@id': PUBLIC_BASE_URL + '/#organization', 'name': SEO_SITE_NAME, 'alternateName': 'Luxe Trade Catalog', 'url': PUBLIC_BASE_URL + '/'},
@@ -524,21 +596,25 @@ def build_catalog_page(products, query):
          'mainEntity': {'@type': 'ItemList', 'numberOfItems': len(visible), 'itemListElement': [
              {'@type': 'ListItem', 'position': i + 1, 'url': product_page_url(p['id']), 'name': p['name']} for i, p in enumerate(visible)]}}
     ]}
-    return public_page(heading + ' | BeBeauty', description, canonical, body, schema, indexable=indexable)
+    return public_page(heading + ' | ' + i18n.t("title.suffix"), description, canonical, body, schema,
+                       indexable=indexable, path=i18n.localize_path("/"))
 
 
 def build_ordering_page():
-    title = 'Ordering, Payment & Delivery | BeBeauty'
-    description = 'How to create a wholesale order, confirm availability through WhatsApp, arrange payment and check shipping to Europe or the United States.'
-    body = '''<main class="ordering-page"><nav aria-label="Breadcrumb"><a href="/">Products</a> / Ordering</nav>
-<h1>Ordering, payment &amp; delivery</h1><h2>How to order</h2>
-<ol><li>Choose products, shade options and quantities.</li><li>Review the cart and select Europe or United States for shipping.</li>
-<li>Create an order number. No customer account is required.</li><li>Send the order number through WhatsApp to confirm availability and the Alibaba payment link.</li></ol>
-<h2>Prices and shipping</h2><p>Catalog prices are in USD. The cart shows shipping weight, estimated shipping cost and total for the selected destination. Final availability and payment details are confirmed by the supplier before payment.</p>
-<h2>Order documents</h2><p>The supplier can retrieve the order using its order number. Customers do not need to download or send a spreadsheet.</p>'''
-    body += faq_html() + '<p><a href="/">Browse products</a></p></main>'
-    schema = {'@context': 'https://schema.org', '@type': 'WebPage', 'name': title, 'url': PUBLIC_BASE_URL + '/ordering', 'description': description}
-    return public_page(title, description, PUBLIC_BASE_URL + '/ordering', body, schema, app=False)
+    title = i18n.t("ordering.title") + ' | ' + i18n.t("title.suffix")
+    description = i18n.t("ordering.description")
+    body = (f'<main class="ordering-page"><nav aria-label="Breadcrumb">'
+            f'<a href="{i18n.localize_path("/")}">{i18n.t("nav.products")}</a> / {i18n.t("nav.ordering")}</nav>'
+            f'<h1>{i18n.t("ordering.h1")}</h1><h2>{i18n.t("ordering.h2_how")}</h2>'
+            f'<ol><li>{i18n.t("ordering.step1")}</li><li>{i18n.t("ordering.step2")}</li>'
+            f'<li>{i18n.t("ordering.step3")}</li><li>{i18n.t("ordering.step4")}</li></ol>'
+            f'<h2>{i18n.t("ordering.h2_prices")}</h2><p>{i18n.t("ordering.prices_text")}</p>'
+            f'<h2>{i18n.t("ordering.h2_documents")}</h2><p>{i18n.t("ordering.documents_text")}</p>')
+    body += faq_html() + f'<p><a href="{i18n.localize_path("/")}">{i18n.t("ordering.browse")}</a></p></main>'
+    schema = {'@context': 'https://schema.org', '@type': 'WebPage', 'name': title,
+              'url': PUBLIC_BASE_URL + i18n.localize_path('/ordering'), 'description': description}
+    return public_page(title, description, PUBLIC_BASE_URL + i18n.localize_path('/ordering'),
+                       body, schema, app=False, path=i18n.localize_path('/ordering'))
 
 
 def split_color_text(value):
@@ -699,6 +775,28 @@ def upsert_product(conn, data):
         """,
         product,
     )
+    # Queue translation work when translatable source fields change.
+    # The daily worker looks for rows with an empty/mismatched source_hash.
+    try:
+        current_hash = i18n.source_hash(product)
+        for code in i18n.TRANSLATION_LANGS:
+            row = conn.execute(
+                "SELECT source_hash FROM product_i18n WHERE product_id = ? AND lang = ?",
+                (product["id"], code),
+            ).fetchone()
+            if row is None:
+                conn.execute(
+                    "INSERT INTO product_i18n (product_id, lang, name, description, source_hash, translated_at, origin) "
+                    "VALUES (?, ?, '', '', '', 0, 'pending')",
+                    (product["id"], code),
+                )
+            elif row["source_hash"] != current_hash:
+                conn.execute(
+                    "UPDATE product_i18n SET source_hash = '', origin = 'pending' WHERE product_id = ? AND lang = ?",
+                    (product["id"], code),
+                )
+    except Exception:
+        pass  # i18n table may not exist on older installs
     return product["id"]
 
 
@@ -1656,6 +1754,12 @@ class CatalogHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
+        # Language prefix: /fr/, /de/, /it/, /es/, /zh/. No prefix = English.
+        lang, bare_path = i18n.parse_prefix(parsed.path)
+        i18n.set_lang(lang)
+        if lang != i18n.DEFAULT_LANG:
+            self.path = bare_path + (("?" + parsed.query) if parsed.query else "")
+            parsed = urlparse(self.path)
         if parsed.path == "/":
             return self.handle_catalog_page(parse_qs(parsed.query, keep_blank_values=True))
         if parsed.path in ("/index.html", "/ordering/"):
@@ -1839,58 +1943,75 @@ class CatalogHandler(BaseHTTPRequestHandler):
         return text_response(self, 200, content, "text/plain; charset=utf-8")
 
     def handle_sitemap(self):
-        with connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, name, image, images_json, brand, category, updated_at
-                FROM products
-                WHERE published = 1 AND archived_at = 0
-                ORDER BY updated_at DESC, id
-                """
-            ).fetchall()
-        entries = [
-            (
-                f"  <url><loc>{html.escape(PUBLIC_BASE_URL + '/')}</loc>"
-                "<changefreq>daily</changefreq><priority>1.0</priority></url>"
-            )
-        ]
-        entries.append(f"  <url><loc>{html.escape(PUBLIC_BASE_URL + '/ordering')}</loc></url>")
-        for field in ('brand', 'category'):
-            values = sorted({row[field] for row in rows if row[field] and row[field] != 'All'})
-            for value in values:
-                changed = max(int(row['updated_at'] or 0) for row in rows if row[field] == value)
-                lastmod = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(changed)) if changed else ''
-                entries.append(f'<url><loc>{html.escape(collection_url(field, value))}</loc>' +
-                               (f'<lastmod>{lastmod}</lastmod>' if lastmod else '') + '</url>')
-        for row in rows:
-            updated_at = int(row["updated_at"] or 0)
-            lastmod = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(updated_at)) if updated_at else ""
-            product = product_from_row(row)
-            images = list(dict.fromkeys(filter(None, (absolute_media_url(value) for value in product['images']))))
-            parts = [
-                "  <url>",
-                f"<loc>{html.escape(product_page_url(row['id']))}</loc>",
-                f"<lastmod>{lastmod}</lastmod>" if lastmod else "",
-                "<changefreq>weekly</changefreq><priority>0.8</priority>",
-            ]
-            for image in images[:1000]:
-                parts.extend(
-                    [
-                        "<image:image>",
-                        f"<image:loc>{html.escape(image)}</image:loc>",
-                        "</image:image>",
+        saved_lang = i18n.get_lang()
+        i18n.set_lang(i18n.DEFAULT_LANG)
+        try:
+            with connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT id, name, image, images_json, brand, category, updated_at
+                    FROM products
+                    WHERE published = 1 AND archived_at = 0
+                    ORDER BY updated_at DESC, id
+                    """
+                ).fetchall()
+
+            def alt_links(path):
+                parts = []
+                for code in i18n.LANG_CODES:
+                    url = PUBLIC_BASE_URL + i18n.localize_path(path, code)
+                    parts.append(f'<xhtml:link rel="alternate" hreflang="{code}" href="{html.escape(url, quote=True)}"/>')
+                return "".join(parts)
+
+            entries = []
+            for code in i18n.LANG_CODES:
+                url = PUBLIC_BASE_URL + i18n.localize_path("/", code)
+                entries.append(f"  <url><loc>{html.escape(url, quote=True)}</loc>{alt_links('/')}"
+                               "<changefreq>daily</changefreq><priority>1.0</priority></url>")
+            for code in i18n.LANG_CODES:
+                url = PUBLIC_BASE_URL + i18n.localize_path("/ordering", code)
+                entries.append(f"  <url><loc>{html.escape(url, quote=True)}</loc>{alt_links('/ordering')}</url>")
+            for field in ('brand', 'category'):
+                values = sorted({row[field] for row in rows if row[field] and row[field] != 'All'})
+                for value in values:
+                    changed = max(int(row['updated_at'] or 0) for row in rows if row[field] == value)
+                    lastmod = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(changed)) if changed else ''
+                    path = f"/?{urlencode({field: value})}"
+                    for code in i18n.LANG_CODES:
+                        url = PUBLIC_BASE_URL + i18n.localize_path("/", code) + f"?{urlencode({field: value})}"
+                        entries.append(f'<url><loc>{html.escape(url, quote=True)}</loc>'
+                                       f'{alt_links(path)}'
+                                       f'{(f"<lastmod>{lastmod}</lastmod>" if lastmod else "")}</url>')
+            for row in rows:
+                updated_at = int(row["updated_at"] or 0)
+                lastmod = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(updated_at)) if updated_at else ""
+                product = product_from_row(row, translate=False)
+                images = list(dict.fromkeys(filter(None, (absolute_media_url(value) for value in product['images']))))
+                path = f"/product/{quote(str(row['id']), safe='')}"
+                for code in i18n.LANG_CODES:
+                    url = PUBLIC_BASE_URL + i18n.localize_path(path, code)
+                    parts = [
+                        "  <url>",
+                        f"<loc>{html.escape(url, quote=True)}</loc>",
+                        alt_links(path),
+                        f"<lastmod>{lastmod}</lastmod>" if lastmod else "",
+                        "<changefreq>weekly</changefreq><priority>0.8</priority>",
                     ]
-                )
-            parts.append("</url>")
-            entries.append("".join(parts))
-        sitemap = (
-            '<?xml version="1.0" encoding="UTF-8"?>\n'
-            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
-            'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n'
-            + "\n".join(entries)
-            + "\n</urlset>\n"
-        )
-        return text_response(self, 200, sitemap, "application/xml; charset=utf-8", "no-cache")
+                    for image in images[:1000]:
+                        parts.extend(["<image:image>", f"<image:loc>{html.escape(image)}</image:loc>", "</image:image>"])
+                    parts.append("</url>")
+                    entries.append("".join(parts))
+            sitemap = (
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
+                'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1" '
+                'xmlns:xhtml="http://www.w3.org/1999/xhtml">\n'
+                + "\n".join(entries)
+                + "\n</urlset>\n"
+            )
+            return text_response(self, 200, sitemap, "application/xml; charset=utf-8", "no-cache")
+        finally:
+            i18n.set_lang(saved_lang)
 
     def handle_llms(self):
         with connect() as conn:
@@ -2010,11 +2131,13 @@ Use the cart on {PUBLIC_BASE_URL}/ to create an order number, then continue the 
             rows = conn.execute(f"SELECT * FROM products {where} ORDER BY sort_order ASC, brand, name").fetchall()
             best_sellers = best_seller_ids(conn)
         current_time = now()
-        products = [product_from_row(row) for row in rows]
+        # Admin editing views need source text; public API serves localized text.
+        editing_view = include_drafts or include_archived
+        products = [product_from_row(row, translate=not editing_view) for row in rows]
         for product in products:
             product["is_new_arrival"] = is_new_arrival(product, current_time)
             product["is_best_seller"] = product["id"] in best_sellers
-        return json_response(self, 200, {"products": products})
+        return json_response(self, 200, {"products": products, "lang": i18n.get_lang(), "ui": i18n.ui_for_client()})
 
     def handle_product_create(self):
         try:
