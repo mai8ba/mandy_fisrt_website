@@ -1,14 +1,31 @@
 (function () {
   const CART_KEY = "luxe-trade-cart";
   const ADMIN_PAGE_SIZE = 80;
+  const CATALOG_PAGE_SIZE = 24;
+
+  function parseInitialRoute() {
+    const path = String(window.location.pathname || "/");
+    const productMatch = path.match(/^\/product\/([^/]+)\/?$/);
+    if (productMatch) {
+      return { view: "detail", detailId: decodeURIComponent(productMatch[1]) };
+    }
+    if (location.hash === "#admin") return { view: "admin", detailId: null };
+    if (location.hash === "#cart") return { view: "cart", detailId: null };
+    return { view: "catalog", detailId: null };
+  }
+
+  const initialRoute = parseInitialRoute();
+  const initialQuery = new URLSearchParams(window.location.search || "");
 
   const state = {
-    view: location.hash === "#admin" ? "admin" : location.hash === "#cart" ? "cart" : "catalog",
-    detailId: null,
-    search: "",
-    brand: "All",
-    category: "All",
+    view: initialRoute.view,
+    detailId: initialRoute.detailId,
+    search: initialQuery.get("q") || "",
+    brand: initialQuery.get("brand") || "All",
+    category: initialQuery.get("category") || "All",
     sort: "featured",
+    catalogLimit: CATALOG_PAGE_SIZE,
+    filtersOpen: false,
     editingId: null,
     selectedColor: "",
     selectedImage: "",
@@ -19,6 +36,7 @@
     cartFeedback: null,
     shippingCountry: "Europe",
     orderStatus: "",
+    orderSubmitting: false,
     adminLoginError: "",
     adminStatus: "",
     adminSearch: "",
@@ -155,12 +173,17 @@
     state.loading = true;
     try {
       const [productPayload, mePayload, settingsPayload] = await Promise.all([
-        apiFetch("/api/products?include_drafts=1"),
+        apiFetch("/api/products"),
         apiFetch("/api/me"),
         apiFetch("/api/settings"),
       ]);
-      products = (productPayload.products || []).map(normalizeProduct);
       isAdminAuthed = Boolean(mePayload.authenticated);
+      if (isAdminAuthed) {
+        const adminPayload = await apiFetch("/api/products?include_drafts=1");
+        products = (adminPayload.products || []).map(normalizeProduct);
+      } else {
+        products = (productPayload.products || []).map(normalizeProduct);
+      }
       whatsappNumber = settingsPayload.settings?.whatsapp || whatsappNumber;
       apiOnline = true;
     } catch (error) {
@@ -420,12 +443,18 @@
     return `<div class="bottle" data-brand="${escapeHTML(product.brand)}"></div>`;
   }
 
-  function openDetail(id) {
+  function openDetail(id, pushHistory = true) {
     state.view = "detail";
     state.detailId = id;
     state.qty = 1;
     state.selectedColor = "";
     state.selectedImage = "";
+    if (pushHistory && window.location.protocol.startsWith("http")) {
+      const nextPath = `/product/${encodeURIComponent(id)}`;
+      if (window.location.pathname !== nextPath) {
+        window.history.pushState({ view: "detail", detailId: id }, "", nextPath);
+      }
+    }
     render();
     window.setTimeout(() => {
       document.documentElement.scrollTop = 0;
@@ -486,14 +515,22 @@
   function renderCatalog() {
     const list = filteredProducts();
     const visibleProducts = products.filter((p) => p.published !== false);
+    const shown = list.slice(0, state.catalogLimit);
+    const remaining = Math.max(0, list.length - shown.length);
+    const activeFilterCount = (state.brand !== "All" ? 1 : 0) + (state.category !== "All" ? 1 : 0) + (state.sort !== "featured" ? 1 : 0);
     layout(`
       ${brandRailHTML(visibleProducts)}
       <div class="catalog-sticky">
-        <section class="toolbar" id="products">
-          <label class="filter-field search-field"><span>Search</span><input class="search" data-action="search" placeholder="Search SKU, brand, product..." value="${escapeHTML(state.search)}">${searchSuggestions()}</label>
-          <label class="filter-field"><span>Brand</span><select data-action="brand">${brands().map((b) => `<option ${b === state.brand ? "selected" : ""}>${escapeHTML(b)}</option>`).join("")}</select></label>
-          <label class="filter-field"><span>Category</span><select data-action="category">${categories().map((c) => `<option ${c === state.category ? "selected" : ""}>${escapeHTML(c)}</option>`).join("")}</select></label>
-          <label class="filter-field"><span>Sort</span><select data-action="sort">
+        <section class="toolbar ${state.filtersOpen ? "filters-open" : ""}" id="products">
+          <div class="toolbar-top-row">
+            <label class="filter-field search-field"><span>Search</span><input class="search" data-action="search" placeholder="Search brand, product..." value="${escapeHTML(state.search)}">${searchSuggestions()}</label>
+            <button type="button" class="ghost filter-toggle-btn ${state.filtersOpen || activeFilterCount ? "active" : ""}" data-toggle-filters aria-expanded="${state.filtersOpen ? "true" : "false"}">
+              Filters${activeFilterCount ? ` (${activeFilterCount})` : ""}
+            </button>
+          </div>
+          <label class="filter-field secondary-filter"><span>Brand</span><select data-action="brand">${brands().map((b) => `<option ${b === state.brand ? "selected" : ""}>${escapeHTML(b)}</option>`).join("")}</select></label>
+          <label class="filter-field secondary-filter"><span>Category</span><select data-action="category">${categories().map((c) => `<option ${c === state.category ? "selected" : ""}>${escapeHTML(c)}</option>`).join("")}</select></label>
+          <label class="filter-field secondary-filter"><span>Sort</span><select data-action="sort">
             <option value="featured" ${state.sort === "featured" ? "selected" : ""}>Featured</option>
             <option value="price-low" ${state.sort === "price-low" ? "selected" : ""}>Price low to high</option>
             <option value="price-high" ${state.sort === "price-high" ? "selected" : ""}>Price high to low</option>
@@ -503,10 +540,11 @@
         ${activeFilterChips()}
       </div>
       <main class="content">
-        <div class="section-title compact-title"><div><h2>Products</h2><p>${list.length} matching items</p></div></div>
+        <div class="section-title compact-title"><div><h2>Products</h2><p>${list.length} matching item${list.length === 1 ? "" : "s"}${remaining ? ` · showing ${shown.length}` : ""}</p></div></div>
         <div class="grid">
-          ${list.map(productCard).join("")}
+          ${shown.map((p, index) => productCard(p, index)).join("")}
         </div>
+        ${remaining ? `<div class="catalog-load-more"><button type="button" class="ghost" data-load-more>Load more products (${remaining} remaining)</button></div>` : ""}
       </main>`);
   }
 
@@ -530,11 +568,12 @@
       </aside>`;
   }
 
-  function productCard(p) {
+  function productCard(p, index = 99) {
     const options = shadeOptions(p);
+    const priority = index < 4 ? "eager" : "lazy";
     return `
       <article class="card">
-        <button class="product-image" data-detail="${escapeHTML(p.id)}" aria-label="View ${escapeHTML(p.name)}">${productImage(p)}</button>
+        <button class="product-image" data-detail="${escapeHTML(p.id)}" aria-label="View ${escapeHTML(p.name)}">${productImage(p, priority)}</button>
         <div class="card-body">
           <div class="meta">
             <button class="tag tag-button" data-filter-brand="${escapeHTML(p.brand)}" title="Show all ${escapeHTML(p.brand)} products">${escapeHTML(p.brand)}</button>
@@ -542,7 +581,7 @@
           </div>
           <h3>${escapeHTML(p.name)}</h3>
           <p class="desc">${escapeHTML(p.description)}</p>
-          <div class="card-signals"><span>${options.length} shade${options.length === 1 ? "" : "s"}</span><span>SKU ${escapeHTML(p.sku)}</span></div>
+          <div class="card-signals"><span>${options.length} shade${options.length === 1 ? "" : "s"}</span></div>
           ${cartStatusForProduct(p.id)}
           <div class="price-row"><span class="price">${money(p.price)}</span><button class="primary quick-button" data-quick-add="${escapeHTML(p.id)}">Quick add</button></div>
         </div>
@@ -648,7 +687,7 @@
               <div><span>TOTAL</span><strong>${money(totals.total)}</strong></div>
             </div>
             ${state.orderStatus ? `<div class="notice">${escapeHTML(state.orderStatus)}</div>` : ""}
-            <button class="primary" style="width:100%;margin-bottom:10px;" data-create-order>Create order & Contact Supplier</button>
+            <button class="primary" style="width:100%;margin-bottom:10px;" data-create-order ${state.orderSubmitting ? "disabled" : ""}>${state.orderSubmitting ? "Creating order..." : "Create order & Contact Supplier"}</button>
             <button class="ghost" style="width:100%;" data-clear-cart>Clear cart</button>
             <p class="small">The order will be saved on the server. WhatsApp will open with the order number only. Current receiving number: ${escapeHTML(whatsappNumber)}.</p>
           </div>
@@ -686,10 +725,11 @@
   }
 
   function cartItem(item, index) {
+    const colorLabel = item.color && item.color.toLowerCase() !== "default" ? `${escapeHTML(item.color)} · ` : "";
     return `
       <div class="cart-item">
         <div class="thumb">${item.image ? `<img src="${escapeHTML(item.image)}" alt="${escapeHTML(item.name)}" loading="lazy" decoding="async">` : escapeHTML(item.brand.slice(0, 2))}</div>
-        <div><strong>${escapeHTML(item.name)}</strong><div class="small">${escapeHTML(item.sku)} · ${escapeHTML(item.color || "Default")} · ${weight(item.weight * item.qty)}</div></div>
+        <div><strong>${escapeHTML(item.name)}</strong><div class="small">${colorLabel}${weight(item.weight * item.qty)}</div></div>
         <input type="number" min="1" value="${item.qty}" data-cart-qty="${index}">
         <div><strong>${money(item.qty * item.price)}</strong><div class="small">${money(item.price)} each</div></div>
         <button class="ghost" data-remove-cart="${index}">Remove</button>
@@ -705,7 +745,8 @@
   }
 
   async function createOrderAndContact() {
-    if (!cart.length) return;
+    if (!cart.length || state.orderSubmitting) return;
+    state.orderSubmitting = true;
     state.orderStatus = "Creating order...";
     renderCart();
     try {
@@ -723,10 +764,12 @@
         }),
       });
       state.orderStatus = `Order ${result.orderNo} created. WhatsApp is opening.`;
+      state.orderSubmitting = false;
       renderCart();
       window.open(`https://wa.me/${whatsappTarget()}?text=${encodeURIComponent(whatsappMessage(result.orderNo))}`, "_blank");
     } catch (error) {
       state.orderStatus = error.message;
+      state.orderSubmitting = false;
       renderCart();
     }
   }
@@ -1012,11 +1055,22 @@
       render();
       return;
     }
+    if (target.dataset.toggleFilters !== undefined) {
+      state.filtersOpen = !state.filtersOpen;
+      renderCatalog();
+      return;
+    }
+    if (target.dataset.loadMore !== undefined) {
+      state.catalogLimit += CATALOG_PAGE_SIZE;
+      renderCatalog();
+      return;
+    }
     if (target.dataset.clearFilter) {
       const key = target.dataset.clearFilter;
       if (key === "search" || key === "all") state.search = "";
       if (key === "brand" || key === "all") state.brand = "All";
       if (key === "category" || key === "all") state.category = "All";
+      state.catalogLimit = CATALOG_PAGE_SIZE;
       renderCatalog();
       return;
     }
@@ -1026,6 +1080,10 @@
       state.search = "";
       state.brand = target.dataset.filterBrand;
       state.category = "All";
+      state.catalogLimit = CATALOG_PAGE_SIZE;
+      if (window.location.protocol.startsWith("http") && window.location.pathname.startsWith("/product/")) {
+        window.history.pushState({ view: "catalog" }, "", "/");
+      }
       render();
       window.setTimeout(() => document.getElementById("products")?.scrollIntoView({ behavior: "smooth" }), 0);
       return;
@@ -1036,6 +1094,10 @@
       state.search = "";
       state.brand = "All";
       state.category = target.dataset.filterCategory;
+      state.catalogLimit = CATALOG_PAGE_SIZE;
+      if (window.location.protocol.startsWith("http") && window.location.pathname.startsWith("/product/")) {
+        window.history.pushState({ view: "catalog" }, "", "/");
+      }
       render();
       window.setTimeout(() => document.getElementById("products")?.scrollIntoView({ behavior: "smooth" }), 0);
       return;
@@ -1043,6 +1105,9 @@
     if (target.dataset.view) {
       state.view = target.dataset.view;
       state.detailId = null;
+      if (window.location.protocol.startsWith("http") && window.location.pathname.startsWith("/product/")) {
+        window.history.pushState({ view: state.view }, "", state.view === "cart" ? "/#cart" : "/");
+      }
       render();
     }
     if (target.dataset.adminPage) {
@@ -1067,6 +1132,10 @@
       const product = products.find((item) => item.id === target.dataset.quickAdd);
       if (!product) return;
       const options = shadeOptions(product);
+      if (options.length === 1 && options[0].toLowerCase() === "default") {
+        addToCart(product.id, options[0], 1);
+        return;
+      }
       state.quickAddId = product.id;
       state.quickAddColor = options[0];
       state.quickAddQty = 1;
@@ -1168,6 +1237,7 @@
       const start = el.selectionStart ?? el.value.length;
       const end = el.selectionEnd ?? start;
       state.search = el.value;
+      state.catalogLimit = CATALOG_PAGE_SIZE;
       renderCatalog();
       refocusControl('[data-action="search"]', start, end);
     }
@@ -1192,14 +1262,17 @@
     const el = event.target;
     if (el.dataset.action === "brand") {
       state.brand = el.value;
+      state.catalogLimit = CATALOG_PAGE_SIZE;
       renderCatalog();
     }
     if (el.dataset.action === "category") {
       state.category = el.value;
+      state.catalogLimit = CATALOG_PAGE_SIZE;
       renderCatalog();
     }
     if (el.dataset.action === "sort") {
       state.sort = el.value;
+      state.catalogLimit = CATALOG_PAGE_SIZE;
       renderCatalog();
     }
     if (el.dataset.action === "shipping-country") {
@@ -1365,6 +1438,13 @@
     } finally {
       if (submitButton) submitButton.disabled = false;
     }
+  });
+
+  window.addEventListener("popstate", () => {
+    const next = parseInitialRoute();
+    state.view = next.view;
+    state.detailId = next.detailId;
+    render();
   });
 
   loadServerState().then(render);

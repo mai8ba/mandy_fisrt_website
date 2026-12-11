@@ -54,7 +54,7 @@ HTTPS_ENABLED = os.environ.get("HTTPS", "0") == "1"
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "https://bebeauty.top").rstrip("/")
 
 SEO_SITE_NAME = "BeBeauty Wholesale Catalog"
-ASSET_VERSION = "20261119-shade-export"
+ASSET_VERSION = "20261211-perf-ux"
 FACTORY_UPLOAD_LOCK = threading.Lock()
 SEO_HOME_DESCRIPTION = (
     "Browse wholesale cosmetics and beauty products by brand, category, "
@@ -416,7 +416,11 @@ def build_product_page(product, related_products):
   </head>
   <body>
     <div id="app">
-      <main class="detail seo-product">
+      <div class="app">
+        <header class="topbar"><a class="brand" href="/">Luxe Trade Catalog</a>
+          <nav class="nav"><a href="/">Products</a><a href="/ordering">Ordering</a><a href="/#cart">Cart</a></nav>
+        </header>
+        <main class="detail seo-product">
         <nav aria-label="Breadcrumb"><a href="/">Wholesale beauty products</a> / <a href="{html.escape(collection_url('brand', brand), quote=True)}">{html.escape(brand)}</a></nav>
         <article class="detail-layout">
           <div class="gallery"><div class="product-image">{image_html}</div></div>
@@ -435,6 +439,7 @@ def build_product_page(product, related_products):
         <section><h2>Related wholesale products</h2><ul>{related_html}</ul></section>
       </main>
       {public_footer()}
+      </div>
     </div>
     <script src="/src/app.js?v={ASSET_VERSION}" defer></script>
   </body>
@@ -466,6 +471,8 @@ def public_page(title, description, canonical, body, schema, *, indexable=True, 
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{html.escape(title)}</title><meta name="description" content="{html.escape(description, quote=True)}">
 <meta name="robots" content="{robots}"><link rel="canonical" href="{html.escape(canonical, quote=True)}">
+<link rel="alternate" hreflang="en" href="{html.escape(canonical, quote=True)}">
+<link rel="alternate" hreflang="x-default" href="{html.escape(canonical, quote=True)}">
 <meta property="og:type" content="website"><meta property="og:site_name" content="{SEO_SITE_NAME}">
 <meta property="og:title" content="{html.escape(title, quote=True)}"><meta property="og:description" content="{html.escape(description, quote=True)}">
 <meta property="og:url" content="{html.escape(canonical, quote=True)}"><meta name="twitter:card" content="summary">
@@ -508,7 +515,7 @@ def build_catalog_page(products, query):
         name = html.escape(str(item['name']))
         image = absolute_media_url(item.get('image'))
         picture = (f'<img src="{html.escape(media_src(image), quote=True)}" alt="{html.escape(str(item["name"]), quote=True)}" '
-                   f'width="395" height="395" loading="{"eager" if index < 5 else "lazy"}" decoding="async">') if image else ''
+                   f'width="395" height="395" loading="{"eager" if index < 4 else "lazy"}" decoding="async">') if image else ''
         tags = ''.join(f'<a class="tag" href="{html.escape(collection_url(key, item[key]), quote=True)}">{html.escape(str(item[key]))}</a>' for key in ('brand', 'category') if item.get(key))
         cards.append(f'<article class="card"><a class="product-image" href="{url}">{picture}</a><div class="card-body">'
                      f'<div class="meta">{tags}</div><h3><a class="product-title-link" href="{url}">{name}</a></h3>'
