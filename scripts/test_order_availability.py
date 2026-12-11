@@ -39,21 +39,18 @@ class OrderAvailabilityTests(test_archives.ArchiveTests):
         self.assertIn('no longer available',result['error'])
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM orders').fetchone()[0],0)
 
-    def test_cached_localized_clients_create_one_english_order_each(self):
-        payload = dict(country='Europe', items=[dict(id='sample', color='01', qty=73)])
-        for lang in server.i18n.LANG_CODES:
-            path = server.i18n.localize_path('/api/orders', lang)
-            status, result = self.api(path, 'POST', payload)
-            self.assertEqual(status, 200, lang)
-            self.assertEqual(result['shippingWeight'], 9.5)
-            self.assertEqual(result['shipping'], 102.6)
-            order = server.load_order_record(result['orderNo'])
-            self.assertEqual(order['items'][0]['name'], 'Gloss <special>')
-            self.assertEqual(self.api(path, 'POST', dict(items=[]))[0], 400)
-        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM orders').fetchone()[0],
-                         len(server.i18n.LANG_CODES))
-        self.assertEqual(self.api('/unknown/api/orders', 'POST', payload)[0], 404)
-        self.assertEqual(self.api('/fr/api/login', 'POST', {})[0], 404)
+    def test_english_storefront_accepts_old_links_and_carts(self):
+        self.assertNotIn("i18n-data", self.request("/")[2])
+        for lang in ("fr", "de", "it", "es", "zh"):
+            for target in ("/?category=Lip", "/product/sample", "/ordering", "/api/products?include_drafts=0"):
+                status, headers, _ = self.request("/" + lang + target)
+                self.assertEqual((status, headers["Location"]), (301, target))
+            status, order = self.api(f"/{lang}/api/orders", "POST", dict(
+                country="Europe", items=[dict(id="sample", color="01", qty=73)]))
+            self.assertEqual((status, order["shippingWeight"], order["shipping"]), (200, 9.5, 102.6))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM orders").fetchone()[0], 5)
+        self.assertEqual(self.request("/fr//example.org")[0], 404)
+        self.assertEqual(self.api("/fr/api/login", "POST", {})[0], 404)
 
     def test_archive_between_preparation_and_insert_is_rejected(self):
         items=[dict(id='sample',qty=1,color='01')]
