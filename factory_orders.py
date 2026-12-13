@@ -40,14 +40,14 @@ def picture_bytes(image):
     with Image.open(io.BytesIO(image._data())) as source:
         if source.width * source.height > 40_000_000:
             raise ValueError('Picture exceeds 40 megapixels.')
+        source.thumbnail((256, 256), Image.Resampling.LANCZOS)
         picture = ImageOps.exif_transpose(source)
-        picture.thumbnail((300, 600))
         picture = picture.convert('RGBA')
         background = Image.new('RGBA', picture.size, 'white')
         background.alpha_composite(picture)
         picture = background.convert('RGB')
         output = io.BytesIO()
-        picture.save(output, 'JPEG', quality=92)
+        picture.save(output, 'JPEG', quality=78, optimize=True)
         return output.getvalue()
 
 

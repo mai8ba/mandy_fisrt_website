@@ -12,6 +12,7 @@ import os
 import secrets
 import sqlite3
 import threading
+import tempfile
 import time
 import re
 from email import policy
@@ -38,6 +39,7 @@ ROOT = Path(__file__).resolve().parent
 DB_PATH = Path(os.environ.get("CATALOG_DB", ROOT / "catalog.sqlite3"))
 UPLOAD_DIR = Path(os.environ.get("UPLOAD_DIR", ROOT / "src" / "assets" / "uploads"))
 THUMB_DIR = UPLOAD_DIR / "_thumbs"
+EXCEL_IMAGE_SIZE = 256
 HOST = os.environ.get("HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", "4173"))
 SESSION_COOKIE = "luxe_admin_session"
@@ -1036,38 +1038,49 @@ def thumbnail_path_for(image_url, size):
     if not source:
         return None
     try:
-        mtime = int(source.stat().st_mtime)
+        mtime = source.stat().st_mtime_ns
     except OSError:
         return None
     key = hashlib.sha256(f"{image_url}|{size}|{mtime}".encode("utf-8")).hexdigest()[:24]
     return source, THUMB_DIR / f"{key}-{size}.jpg"
 
 
-def make_thumbnail(image_url, size=160):
+def make_thumbnail(image_url, size=160, *, allow_original=True):
     result = thumbnail_path_for(image_url, size)
     if not result:
         return None
     source, thumb_path = result
     if thumb_path.exists():
         return thumb_path
+    fallback = source if allow_original else None
     if _PILImage is None:
-        return source
-    THUMB_DIR.mkdir(parents=True, exist_ok=True)
+        return fallback
+    temporary = None
     try:
+        from PIL import ImageOps
+
+        THUMB_DIR.mkdir(parents=True, exist_ok=True)
         with _PILImage.open(source) as image:
             image.thumbnail((size, size), _PILImage.Resampling.LANCZOS)
-            if image.mode in {"RGBA", "LA", "P"}:
+            image = ImageOps.exif_transpose(image)
+            if image.mode in {"RGBA", "LA", "P"} or "transparency" in image.info:
                 image = image.convert("RGBA")
                 background = _PILImage.new("RGB", image.size, (255, 255, 255))
                 background.paste(image, mask=image.getchannel("A"))
                 image = background
             else:
                 image = image.convert("RGB")
-            image.save(thumb_path, "JPEG", quality=72, optimize=True, progressive=True)
+            with tempfile.NamedTemporaryFile(dir=THUMB_DIR, delete=False) as output:
+                temporary = Path(output.name)
+                image.save(output, "JPEG", quality=78, optimize=True)
+            temporary.replace(thumb_path)
         return thumb_path
     except Exception:
         logger.warning("Thumbnail generation failed for %s", image_url, exc_info=True)
-        return source
+        return fallback
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def safe_file_stem(value):
@@ -1402,15 +1415,14 @@ def build_order_workbook_from_data(order):
         min_row_height = 56
         text_height = max(len(item["shade_order"]), 1) * 15 + 18
         ws.row_dimensions[row_number].height = max(min_row_height, text_height)
-        image_path = local_image_path(item["image"])
+        image_path = make_thumbnail(item["image"], EXCEL_IMAGE_SIZE, allow_original=False)
         if image_path:
             try:
                 image = XLImage(str(image_path))
-                target_width = 119
-                if image.width:
-                    image.height = int(image.height * (target_width / image.width))
-                    image.width = target_width
-                    ws.row_dimensions[row_number].height = max(min_row_height, image.height * 0.75 + 8, text_height)
+                scale = min(119 / image.width, 400 / image.height)
+                image.height = max(1, round(image.height * scale))
+                image.width = max(1, round(image.width * scale))
+                ws.row_dimensions[row_number].height = max(min_row_height, image.height * 0.75 + 8, text_height)
                 ws.add_image(image, f"D{row_number}")
             except Exception:
                 pass
@@ -1574,7 +1586,7 @@ def build_sales_report_workbook(rows):
         ws.cell(row_number, 10).fill = PatternFill("solid", fgColor="EAF3FF")
         shade_lines = ws.cell(row_number, 5).value.count("\n") + 1
         ws.row_dimensions[row_number].height = min(409, max(76, shade_lines * 14 + 8))
-        image_path = make_thumbnail(item["image"], 96)
+        image_path = make_thumbnail(item["image"], EXCEL_IMAGE_SIZE, allow_original=False)
         if image_path:
             try:
                 image = XLImage(str(image_path))

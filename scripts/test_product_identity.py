@@ -1,5 +1,9 @@
 """Stable product identity across API, order preparation and Excel grouping."""
 import io
+import tempfile
+from pathlib import Path
+from zipfile import ZipFile
+from PIL import Image
 from unittest.mock import patch
 from openpyxl import load_workbook
 from scripts import test_archives
@@ -8,6 +12,27 @@ server = test_archives.server
 
 
 class ProductIdentityTests(test_archives.ArchiveTests):
+    def test_order_embeds_resized_jpeg_and_never_falls_back_to_original(self):
+        item = dict(id='one', brand='Brand', name='Gloss', color='01', price=4,
+                    weight=.1, qty=1, image='/src/assets/uploads/photo.webp')
+        order = dict(items=[item], country='Europe')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'photo.webp'
+            Image.new('RGB', (1200, 1600), 'red').save(source)
+            with patch.object(server, 'UPLOAD_DIR', root), patch.object(server, 'THUMB_DIR', root / 'cache'):
+                for _ in range(2):
+                    with ZipFile(io.BytesIO(server.build_order_workbook_from_data(order))) as archive:
+                        media = [name for name in archive.namelist() if name.startswith('xl/media/')]
+                        self.assertEqual(len(media), 1)
+                        with Image.open(io.BytesIO(archive.read(media[0]))) as image:
+                            self.assertEqual(image.format, 'JPEG')
+                            self.assertEqual(image.size, (192, 256))
+                with patch.object(server, 'THUMB_DIR', root / 'empty'), patch.object(server, '_PILImage', None):
+                    self.assertIsNone(server.make_thumbnail(item['image'], 256, allow_original=False))
+            with Image.open(source) as original:
+                self.assertEqual(original.size, (1200, 1600))
+
     def test_create_without_sku_and_preserve_identity_on_edit(self):
         payload = dict(brand='Brand', name='Product', price=3.68, weight=.1, colors=['01'])
         status, result = self.api('/api/products', 'POST', payload, admin=True)
