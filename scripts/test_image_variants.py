@@ -46,6 +46,17 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(self.run_worker(), (1, 0))
         self.assertNotEqual(server.media_src(self.key, "thumb"), url)
 
+    def test_mpo_uses_primary_photo(self):
+        main = Image.new("RGB", (1200, 900), "red")
+        main.save(self.path, "MPO", save_all=True, append_images=[Image.new("RGB", main.size, "blue")])
+        with Image.open(self.path) as src:
+            self.assertEqual(src.format, "MPO")
+        self.assertEqual(self.run_worker(), (1, 0))
+        self.assertEqual(self.run_worker(), (0, 0))
+        with Image.open(server.local_image_path(server.media_src(self.key, "thumb"))) as thumb:
+            self.assertEqual(thumb.size, (160, 120))
+            self.assertGreater(thumb.getpixel((0, 0))[0], 200)
+
     def test_animation_and_small_webp_keep_original(self):
         for fmt in ("GIF", "WEBP"):
             first = Image.new("RGB", (40, 50), "red")

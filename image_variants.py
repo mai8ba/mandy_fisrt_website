@@ -49,7 +49,9 @@ def _encode(source, target, token):
     best_url = None
     variants = {}
     with Image.open(source) as original:
-        if (getattr(original, "is_animated", False) or original.mode == "CMYK"
+        # Phone MPO files contain a primary JPEG and auxiliary frames, not a timeline.
+        animated = original.format != "MPO" and getattr(original, "is_animated", False)
+        if (animated or original.mode == "CMYK"
                 or original.width * original.height > 32_000_000):
             return {}
         image = ImageOps.exif_transpose(original)
@@ -102,7 +104,7 @@ def optimize(urls, resolve, upload_dir):
         signature = f"v1|{SIZES}|{key}|{stat.st_mtime_ns}|{stat.st_size}"
         token = hashlib.sha256(signature.encode()).hexdigest()[:24]
         old = previous.get(key)
-        if old and old["token"] == token and all(
+        if old and old["token"] == token and (old["urls"] or old.get("checked_mpo")) and all(
                 (target / Path(url).name).is_file() for url in old["urls"].values()):
             entries[key] = old
         else:
@@ -115,6 +117,8 @@ def optimize(urls, resolve, upload_dir):
             failed += 1
             continue
         entries[key] = {"token": token, "urls": variants}
+        if not variants:
+            entries[key]["checked_mpo"] = True
         changed += 1
         if changed % 20 == 0:
             save()
