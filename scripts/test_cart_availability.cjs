@@ -27,6 +27,19 @@ cart[0].qty=2;
 products[0].price=0;
 assert.equal(ctx.cartLines()[0].available,false);
 products[0].price=2;
+for (const [country,unit,qty,weight,shipping] of [
+  ['Europe',.1,7,.7,31.2], ['Europe',.1,60,6,81.4],
+  ['Europe',.01,601,8.5,91.8], ['Europe',.01,723,9.5,102.6],
+  ['Europe',.01,768,10,108], ['United States',.1,12,1.2,65.4],
+  ['United States',.001,4500,4.5,95.85],
+]) {
+  ctx.state.shippingCountry=country;
+  products[0].weight=unit;
+  cart[0].qty=qty;
+  const totals=ctx.cartTotals();
+  assert.equal(totals.shippingWeight,weight);
+  assert.equal(totals.shipping,shipping);
+}
 products.length=0;
 assert.equal(ctx.cartTotals().productTotal,0);
 assert.equal(ctx.cartTotals().shipping,0);

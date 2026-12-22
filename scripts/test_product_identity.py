@@ -1,5 +1,6 @@
 """Stable product identity across API, order preparation and Excel grouping."""
 import io
+from contextlib import closing
 import tempfile
 from pathlib import Path
 from zipfile import ZipFile
@@ -12,6 +13,30 @@ server = test_archives.server
 
 
 class ProductIdentityTests(test_archives.ArchiveTests):
+    def test_thumbnail_paths_must_stay_inside_product_folders(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.object(server, 'ROOT', root), patch.object(server, 'UPLOAD_DIR', root / 'uploads'):
+                (root / 'private.jpg').touch()
+                (root / 'uploads').mkdir()
+                (root / 'uploads' / 'photo.png').touch()
+                self.assertEqual(server.local_image_path('./src/assets/uploads/photo.png'),
+                                 (root / 'uploads' / 'photo.png').resolve())
+                for path in ('private.jpg', '/src/assets/uploads/../private.jpg', 'server.py',
+                             '../src/assets/uploads/photo.png', 'https://example.com/other.jpg'):
+                    self.assertIsNone(server.local_image_path(path))
+
+    def test_order_fields_are_literal_and_summary_uses_shipping_cost(self):
+        item = dict(id='one', brand='=Brand', name='=Gloss', color='=Rose', price=4, weight=.1, qty=7)
+        data = server.build_order_workbook_from_data(dict(order_no='TEST', items=[item], country='Europe'))
+        with closing(load_workbook(io.BytesIO(data))) as book:
+            sheet = book['Order']
+            for col in ('B', 'C', 'E', 'J'):
+                self.assertEqual(sheet[col+'5'].data_type, 's')
+            self.assertEqual(sheet['J5'].value, '=Rose * 7 PCS')
+            self.assertIn('ROUND(SUM(H5:', sheet['J9'].value)
+            self.assertEqual(sheet['J11'].value, '=J8+J10')
+
     def test_order_embeds_resized_jpeg_and_never_falls_back_to_original(self):
         item = dict(id='one', brand='Brand', name='Gloss', color='01', price=4,
                     weight=.1, qty=1, image='/src/assets/uploads/photo.webp')

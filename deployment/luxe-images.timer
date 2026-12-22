@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for new and changed product photos
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=2min
+
+[Install]
+WantedBy=timers.target

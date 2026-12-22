@@ -84,6 +84,7 @@
   }
 
   function saveCart() {
+    state.orderStatus = "";
     localStorage.setItem(CART_KEY, JSON.stringify(cart));
   }
 
@@ -187,8 +188,26 @@
     );
   }
 
+  let imageVariants = {};
+
+  function imageAttrs(image, kind) {
+    const original = normalizeAssetUrl(image);
+    const src = kind === "admin" ? adminThumbSrc(image) : imageVariants[original]?.[kind] || original;
+    return `src="${escapeHTML(src)}"` + (src === original ? "" : ` data-original="${escapeHTML(original)}"`);
+  }
+
+  document.addEventListener("error", (event) => {
+    const img = event.target;
+    if (img.tagName !== "IMG" || !img.dataset.original) return;
+    const original = img.dataset.original;
+    delete img.dataset.original;
+    img.src = original;
+  }, true);
+
   function adminThumbSrc(image) {
     if (!image || String(image).startsWith("blob:") || String(image).startsWith("data:")) return image || "";
+    const thumb = imageVariants[normalizeAssetUrl(image)]?.thumb;
+    if (thumb) return thumb;
     return `/api/thumb?size=160&src=${encodeURIComponent(image)}`;
   }
 
@@ -207,6 +226,7 @@
         apiFetch("/api/settings"),
       ]);
       products = (productPayload.products || []).map(normalizeProduct);
+      imageVariants = productPayload.media || {};
       isAdminAuthed = Boolean(mePayload.authenticated);
       whatsappNumber = settingsPayload.settings?.whatsapp || whatsappNumber;
       apiOnline = true;
@@ -222,6 +242,7 @@
   async function refreshProducts() {
     const payload = await apiFetch(`/api/products?include_drafts=${isAdminAuthed ? "1" : "0"}&include_archived=${isAdminAuthed ? "1" : "0"}`);
     products = (payload.products || []).map(normalizeProduct);
+    imageVariants = payload.media || {};
     apiOnline = true;
   }
 
@@ -230,6 +251,7 @@
     state.salesReportRequested = true;
     state.salesReportLoading = true;
     state.salesReportError = "";
+    updateSalesReport();
     try {
       state.salesReport = await apiFetch("/api/admin/sales-report");
     } catch (error) {
@@ -237,8 +259,22 @@
       state.salesReportError = error.message;
     } finally {
       state.salesReportLoading = false;
-      if (state.view === "admin" && isAdminAuthed) renderAdmin();
+      updateSalesReport();
     }
+  }
+
+  function updateSalesReport() {
+    const panel = document.querySelector("[data-sales-results]");
+    if (panel && isAdminAuthed) panel.innerHTML = salesReportHTML();
+  }
+
+  async function downloadExcel(path, fallbackName) {
+    const response = await apiFile(path);
+    if (!response.headers.get("Content-Type")?.startsWith("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) {
+      throw new Error("The server returned an unexpected file. Please try again.");
+    }
+    const filename = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/i)?.[1];
+    downloadFile(await response.blob(), filename || fallbackName);
   }
 
   async function exportSalesReport() {
@@ -255,12 +291,7 @@
 
     updateStatus("Preparing the Excel file…", true);
     try {
-      const response = await apiFile("/api/admin/sales-report/excel");
-      if (!response.headers.get("Content-Type")?.startsWith("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) {
-        throw new Error("The server returned an unexpected file. Please try again.");
-      }
-      const filename = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/i)?.[1];
-      downloadFile(await response.blob(), filename || "sales-report-published-products.xlsx");
+      await downloadExcel("/api/admin/sales-report/excel", "sales-report-published-products.xlsx");
       updateStatus("Excel download started.", false);
     } catch (error) {
       const message = error.message === "Authentication required"
@@ -394,20 +425,21 @@
           && Number.isFinite(Number(product.weight)) && Number(product.weight) > 0),
         price: Number(merged.price || 0),
         weight: Number(merged.weight || 0),
-        qty: Math.max(1, Number(merged.qty || 1)),
+        qty: Number(merged.qty) || 0,
         image: merged.image || "",
       };
     });
   }
 
   function billableShippingWeight(country, productWeight) {
-    const kg = Math.max(0, Number(productWeight || 0));
+    const kg = Number(Math.max(0, productWeight || 0).toFixed(9));
     if (country !== "Europe" || kg <= 6) return kg;
-    return Math.ceil((kg + 2 - Number.EPSILON) * 2) / 2;
+    return Math.ceil((kg + 2) * 2) / 2;
   }
 
   function shippingCost(country, billableWeight) {
-    const kg = Math.max(0, Number(billableWeight || 0));
+    const kg = Number(Math.max(0, billableWeight || 0).toFixed(9));
+    if (!kg) return 0;
     if (country === "United States") {
       if (kg <= 0.7) return 48.8;
       if (kg <= 1.2) return 65.4;
@@ -428,14 +460,18 @@
     return kg * 10.8;
   }
 
+  function roundCharge(value) {
+    return Math.round(Number((value * 100).toFixed(7))) / 100;
+  }
+
   function cartTotals() {
     const lines = cartLines();
     const available = lines.filter((item) => item.available);
-    const productTotal = available.reduce((sum, item) => sum + item.qty * item.price, 0);
+    const productTotal = roundCharge(available.reduce((sum, item) => sum + item.qty * item.price, 0));
     const totalWeight = available.reduce((sum, item) => sum + item.qty * Number(item.weight || 0), 0);
     const shippingWeight = available.length ? billableShippingWeight(state.shippingCountry, totalWeight) : 0;
-    const shipping = available.length ? shippingCost(state.shippingCountry, shippingWeight) : 0;
-    return { lines, productTotal, totalWeight, shippingWeight, shipping, total: productTotal + shipping };
+    const shipping = roundCharge(shippingCost(state.shippingCountry, shippingWeight));
+    return { lines, productTotal, totalWeight, shippingWeight, shipping, total: roundCharge(productTotal + shipping) };
   }
 
   function shadeOptions(product) {
@@ -468,7 +504,7 @@
       <div class="search-suggest">
         ${matchingProducts.map((p) => `
           <button type="button" data-detail="${escapeHTML(p.id)}">
-            <span class="suggest-thumb">${p.image ? `<img src="${escapeHTML(p.image)}" alt="${escapeHTML(p.name)}" loading="lazy" decoding="async">` : escapeHTML(p.brand.slice(0, 2))}</span>
+            <span class="suggest-thumb">${p.image ? `<img ${imageAttrs(p.image, "thumb")} alt="${escapeHTML(p.name)}" loading="lazy" decoding="async">` : escapeHTML(p.brand.slice(0, 2))}</span>
             <span><strong>${escapeHTML(p.name)}</strong><small>${escapeHTML(p.brand)}</small></span>
           </button>`).join("")}
         ${matchingBrands.map((brand) => `<button type="button" data-filter-brand="${escapeHTML(brand)}"><span class="suggest-chip">Brand</span><span>${escapeHTML(brand)}</span></button>`).join("")}
@@ -501,7 +537,7 @@
         <section class="quick-add-modal" role="dialog" aria-modal="true" aria-label="Quick add ${escapeHTML(product.name)}">
           <button class="quick-close" type="button" data-close-quick-add aria-label="Close">X</button>
           <div class="quick-product">
-            <div class="thumb">${product.image ? `<img src="${escapeHTML(product.image)}" alt="${escapeHTML(product.name)}" loading="eager" decoding="async">` : escapeHTML(product.brand.slice(0, 2))}</div>
+            <div class="thumb">${product.image ? `<img ${imageAttrs(product.image, "thumb")} alt="${escapeHTML(product.name)}" loading="eager" decoding="async">` : escapeHTML(product.brand.slice(0, 2))}</div>
             <div>
               <h3>${escapeHTML(product.name)}</h3>
               <p class="small">${escapeHTML(product.brand)} · ${money(product.price)}</p>
@@ -522,7 +558,7 @@
   }
 
   function productImage(product, priority = "lazy") {
-    if (product.image) return `<img src="${escapeHTML(product.image)}" alt="${escapeHTML(product.name)}" ${imagePerfAttrs(priority)} style="width:100%;height:100%;object-fit:contain;border-radius:8px;">`;
+    if (product.image) return `<img ${imageAttrs(product.image, "card")} alt="${escapeHTML(product.name)}" ${imagePerfAttrs(priority)} style="width:100%;height:100%;object-fit:contain;border-radius:8px;">`;
     return `<div class="bottle" data-brand="${escapeHTML(product.brand)}"></div>`;
   }
 
@@ -531,8 +567,8 @@
     return images.length ? images : [""];
   }
 
-  function productImageByUrl(product, imageUrl, priority = "lazy") {
-    if (imageUrl) return `<img src="${escapeHTML(imageUrl)}" alt="${escapeHTML(product.name)}" ${imagePerfAttrs(priority)} style="width:100%;height:100%;object-fit:contain;border-radius:8px;">`;
+  function productImageByUrl(product, imageUrl, priority = "lazy", kind = "full") {
+    if (imageUrl) return `<img ${imageAttrs(imageUrl, kind)} alt="${escapeHTML(product.name)}" ${imagePerfAttrs(priority)} style="width:100%;height:100%;object-fit:contain;border-radius:8px;">`;
     return `<div class="bottle" data-brand="${escapeHTML(product.brand)}"></div>`;
   }
 
@@ -790,7 +826,7 @@
             <div class="product-image">${productImageByUrl(p, state.selectedImage, "eager")}</div>
             ${images.length > 1 ? `<div class="thumb-strip">${images.map((image, index) => `
               <button class="gallery-thumb ${image === state.selectedImage ? "active" : ""}" data-image-select="${escapeHTML(image)}" aria-label="Product image ${index + 1}">
-                ${productImageByUrl(p, image)}
+                ${productImageByUrl(p, image, "lazy", "thumb")}
               </button>`).join("")}</div>` : ""}
           </div>
           <section>
@@ -849,18 +885,23 @@
 
   function renderCart() {
     const totals = cartTotals();
-    const unavailable = totals.lines.some((item) => !item.available);
     const grouped = cartGroups(totals.lines);
     layout(`
       <main class="cart-page">
         <div class="section-title"><div><h2>Demand list</h2><p>${cart.length} selected item${cart.length === 1 ? "" : "s"}</p></div><button class="ghost" data-view="catalog">Continue shopping</button></div>
         ${cart.length ? `<div class="cart-list">${grouped.map(cartGroup).join("")}</div>
-        <div class="cart-summary">
+        <div class="cart-summary">${cartSummary(totals)}</div>` : `<div class="empty">Your cart is empty. Add products from the catalog first.</div>`}
+      </main>`);
+  }
+
+  function cartSummary(totals) {
+    const unavailable = totals.lines.some((item) => !item.available);
+    return `
           <div class="panel">
             <h3>Total ${money(totals.total)}</h3>
             <label class="field">
               <span>Shipping country</span>
-              <select data-action="shipping-country">
+              <select data-action="shipping-country" ${state.orderSubmitting ? "disabled" : ""}>
                 <option value="Europe" ${state.shippingCountry === "Europe" ? "selected" : ""}>Europe</option>
                 <option value="United States" ${state.shippingCountry === "United States" ? "selected" : ""}>United States</option>
               </select>
@@ -874,11 +915,9 @@
             ${state.orderStatus ? `<div class="notice">${escapeHTML(state.orderStatus)}</div>` : ""}
             ${unavailable ? `<div class="notice" role="alert">Some cart items are unavailable or have an invalid quantity. Remove them or choose a current shade and a whole-number quantity before ordering.</div>` : !apiOnline ? `<div class="notice" role="alert">Unable to verify the catalog. Refresh the page before ordering.</div>` : ""}
             <button class="primary" style="width:100%;margin-bottom:10px;" data-create-order ${unavailable || !apiOnline || state.orderSubmitting ? "disabled" : ""}>${state.orderSubmitting ? "Creating order..." : "Create order & Contact Supplier"}</button>
-            <button class="ghost" style="width:100%;" data-clear-cart>Clear cart</button>
+            <button class="ghost" style="width:100%;" data-clear-cart ${state.orderSubmitting ? "disabled" : ""}>Clear cart</button>
             <p class="small">The order will be saved on the server. WhatsApp will open with the order number only. Current receiving number: ${escapeHTML(whatsappNumber)}.</p>
-          </div>
-        </div>` : `<div class="empty">Your cart is empty. Add products from the catalog first.</div>`}
-      </main>`);
+          </div>`;
   }
 
   function cartGroups(lines) {
@@ -901,25 +940,33 @@
     return groups;
   }
 
+  function groupSummary(group) {
+    return `${group.lines.length} item${group.lines.length === 1 ? "" : "s"} · ${money(group.subtotal)} · ${weight(group.weight)}`;
+  }
+
   function cartGroup(group) {
     return `
       <section class="cart-brand-group">
         <div class="cart-brand-head">
           <h3>${escapeHTML(group.brand)}</h3>
-          <span>${group.lines.length} item${group.lines.length === 1 ? "" : "s"} · ${money(group.subtotal)} · ${weight(group.weight)}</span>
+          <span>${groupSummary(group)}</span>
         </div>
         ${group.lines.map((item) => cartItem(item, item.cartIndex)).join("")}
       </section>`;
   }
 
+  function cartItemDetails(item) {
+    return `<strong>${escapeHTML(item.name)}</strong>${!item.available ? `<div class="notice" role="alert">Item or shade unavailable, or quantity invalid</div>` : ""}<div class="small">${escapeHTML(item.color || "Default")} · ${weight(item.weight * item.qty)}</div>`;
+  }
+
   function cartItem(item, index) {
     return `
       <div class="cart-item">
-        <div class="thumb">${item.image ? `<img src="${escapeHTML(item.image)}" alt="${escapeHTML(item.name)}" loading="lazy" decoding="async">` : escapeHTML(item.brand.slice(0, 2))}</div>
-        <div><strong>${escapeHTML(item.name)}</strong>${!item.available ? `<div class="notice" role="alert">Item or shade unavailable, or quantity invalid</div>` : ""}<div class="small">${escapeHTML(item.color || "Default")} · ${weight(item.weight * item.qty)}</div></div>
-        <input type="number" min="1" value="${item.qty}" data-cart-qty="${index}">
-        <div><strong>${money(item.qty * item.price)}</strong><div class="small">${money(item.price)} each</div></div>
-        <button class="ghost" data-remove-cart="${index}">Remove</button>
+        <div class="thumb">${item.image ? `<img ${imageAttrs(item.image, "thumb")} alt="${escapeHTML(item.name)}" loading="lazy" decoding="async">` : escapeHTML(item.brand.slice(0, 2))}</div>
+        <div data-line-details>${cartItemDetails(item)}</div>
+        <input type="number" min="1" required value="${item.qty}" data-cart-qty="${index}" ${state.orderSubmitting ? "disabled" : ""}>
+        <div><strong data-line-price>${money(item.qty * item.price)}</strong><div class="small">${money(item.price)} each</div></div>
+        <button class="ghost" data-remove-cart="${index}" ${state.orderSubmitting ? "disabled" : ""}>Remove</button>
       </div>`;
   }
 
@@ -933,11 +980,16 @@
 
   async function createOrderAndContact() {
     if (!cart.length || state.orderSubmitting) return;
+    const selection = JSON.stringify(cart);
+    const country = state.shippingCountry;
     state.orderSubmitting = true;
     state.orderStatus = "Creating order...";
     renderCart();
     try {
       await refreshProducts();
+      if (selection !== JSON.stringify(cart) || country !== state.shippingCountry) {
+        throw new Error("Your cart changed. Review the updated order before submitting.");
+      }
       const totals = cartTotals();
       if (totals.lines.some((item) => !item.available)) {
         throw new Error("Some cart items are unavailable or invalid. Remove or correct the marked items before ordering.");
@@ -945,7 +997,7 @@
       const result = await apiFetch("/api/orders", {
         method: "POST",
         body: JSON.stringify({
-          country: state.shippingCountry,
+          country,
           items: totals.lines.map((item) => ({
             id: item.id,
             color: item.color || "Default",
@@ -953,14 +1005,14 @@
           })),
         }),
       });
+      if (!result.orderNo) throw new Error("Order number not received. Contact the supplier before retrying.");
       state.orderStatus = `Order ${result.orderNo} created. WhatsApp is opening.`;
-      renderCart();
       window.open(`https://wa.me/${whatsappTarget()}?text=${encodeURIComponent(whatsappMessage(result.orderNo))}`, "_blank");
     } catch (error) {
       state.orderStatus = error.message;
     } finally {
       state.orderSubmitting = false;
-      renderCart();
+      if (state.view === "cart") renderCart();
     }
   }
 
@@ -988,6 +1040,7 @@
             ${field("Order No.", `<input name="orderNo" placeholder="DL202606110930001A2B" required>`)}
             <button class="primary" type="submit">Download order Excel</button>
           </form>
+          <div class="small" role="status" data-order-download-status></div>
         </section>
         <section class="panel sales-report-panel">
           <div class="sales-report-head">
@@ -998,7 +1051,7 @@
             </div>
           </div>
           <div class="small" role="status" data-sales-export-status>${escapeHTML(state.salesExportStatus)}</div>
-          ${salesReportHTML()}
+          <div data-sales-results>${salesReportHTML()}</div>
         </section>
         <div class="admin-grid">
           <form class="panel form-stack" data-admin-form novalidate>
@@ -1167,7 +1220,7 @@
     return images.map((image, index) => `
       <div class="admin-preview">
         <div class="admin-preview-image">
-          <img src="${escapeHTML(adminThumbSrc(image))}" alt="${escapeHTML(name)} image ${index + 1}" loading="lazy" decoding="async">
+          <img ${imageAttrs(image, "admin")} alt="${escapeHTML(name)} image ${index + 1}" loading="lazy" decoding="async">
           <button class="image-remove" type="button" ${kind === "picture" ? "data-remove-picture" : `data-remove-detail-image="${escapeHTML(image)}"`} aria-label="Remove image ${index + 1}">X</button>
         </div>
         <span>${kind === "picture" ? "Picture" : `Detail image ${index + 1}`}</span>
@@ -1349,7 +1402,7 @@
                 <td class="sales-rank">${index + 1}</td>
                 <td>
                   <div class="sales-product-cell">
-                    <div class="sales-report-thumb">${row.image ? `<img src="${escapeHTML(adminThumbSrc(row.image))}" alt="${escapeHTML(row.name)}" loading="lazy" decoding="async">` : escapeHTML(String(row.brand || "").slice(0, 2))}</div>
+                    <div class="sales-report-thumb">${row.image ? `<img ${imageAttrs(row.image, "admin")} alt="${escapeHTML(row.name)}" loading="lazy" decoding="async">` : escapeHTML(String(row.brand || "").slice(0, 2))}</div>
                     <div><strong>${escapeHTML(row.name)}</strong><span>${escapeHTML(row.brand)}</span></div>
                   </div>
                 </td>
@@ -1366,7 +1419,7 @@
   function adminRow(p) {
     return `
       <div class="admin-row">
-        <div class="thumb">${p.image ? `<img src="${escapeHTML(adminThumbSrc(p.image))}" alt="${escapeHTML(p.name)}" loading="lazy" decoding="async">` : escapeHTML(p.brand.slice(0, 2))}</div>
+        <div class="thumb">${p.image ? `<img ${imageAttrs(p.image, "admin")} alt="${escapeHTML(p.name)}" loading="lazy" decoding="async">` : escapeHTML(p.brand.slice(0, 2))}</div>
         <div><strong>${escapeHTML(p.name)}</strong><div class="small">${escapeHTML(p.brand)} · ${p.archived_at ? "Archived" : p.published === false ? "Draft" : "Published"}</div></div>
         <div>${money(p.price)}</div>
         <button class="ghost" data-edit="${escapeHTML(p.id)}">Edit</button>
@@ -1389,7 +1442,8 @@
     window.clearTimeout(addToCart.timer);
     addToCart.timer = window.setTimeout(() => {
       state.cartFeedback = null;
-      render();
+      document.querySelector(".cart-fly")?.remove();
+      document.querySelector(".cart-bump")?.classList.remove("cart-bump");
     }, 1300);
   }
 
@@ -1486,9 +1540,6 @@
     if (target.dataset.salesRefresh !== undefined) {
       if (!isAdminAuthed) return renderAdminLogin();
       state.salesReportRequested = false;
-      state.salesReport = null;
-      state.salesReportError = "";
-      renderAdmin();
       loadSalesReport();
       return;
     }
@@ -1649,10 +1700,20 @@
     }
     if (el.dataset.action === "qty") state.qty = Math.max(1, Number(el.value || 1));
     if (el.dataset.action === "quick-qty") state.quickAddQty = Math.max(1, Number(el.value || 1));
-    if (el.dataset.cartQty) {
-      cart[Number(el.dataset.cartQty)].qty = Math.max(1, Number(el.value || 1));
+    if (el.dataset.cartQty !== undefined) {
+      const index = Number(el.dataset.cartQty);
+      cart[index].qty = el.value === "" ? "" : Number(el.value);
       saveCart();
-      renderCart();
+      // Keep the active input in place, including when temporarily empty.
+      const totals = cartTotals();
+      const item = totals.lines[index];
+      const row = el.closest(".cart-item");
+      row.querySelector("[data-line-details]").innerHTML = cartItemDetails(item);
+      row.querySelector("[data-line-price]").textContent = money(item.qty * item.price);
+      const group = cartGroups(totals.lines).find(g => g.lines.some(line => line.cartIndex === index));
+      el.closest(".cart-brand-group").querySelector(".cart-brand-head span").textContent = groupSummary(group);
+      document.querySelector(".cart-count").textContent = cartCount();
+      document.querySelector(".cart-summary").innerHTML = cartSummary(totals);
     }
   });
 
@@ -1769,9 +1830,26 @@
       event.preventDefault();
       if (!isAdminAuthed) return renderAdminLogin();
       const data = Object.fromEntries(new FormData(orderDownloadForm).entries());
-      const orderNo = String(data.orderNo || "").trim();
-      if (!orderNo) return;
-      window.location.href = `/api/orders/${encodeURIComponent(orderNo)}/excel`;
+      const orderNo = String(data.orderNo || "").trim().toUpperCase();
+      const button = orderDownloadForm.querySelector("button");
+      const status = document.querySelector("[data-order-download-status]");
+      if (button.disabled) return;
+      if (!/^[A-Z0-9_-]+$/.test(orderNo)) {
+        status.textContent = "Please enter a valid order number.";
+        return;
+      }
+      button.disabled = true;
+      status.textContent = `Preparing Excel for ${orderNo}...`;
+      try {
+        await downloadExcel(`/api/orders/${encodeURIComponent(orderNo)}/excel`, `order-${orderNo}.xlsx`);
+        status.textContent = `Download started for ${orderNo}.`;
+      } catch (error) {
+        status.textContent = error.message === "Authentication required"
+          ? "Your session has expired. Sign in again to download."
+          : error.message || "Unable to download the order. Please try again.";
+      } finally {
+        button.disabled = false;
+      }
       return;
     }
 

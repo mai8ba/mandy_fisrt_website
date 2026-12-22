@@ -18,6 +18,7 @@ import re
 from email import policy
 from email.parser import BytesParser
 import factory_orders
+import image_variants
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -56,7 +57,7 @@ HTTPS_ENABLED = os.environ.get("HTTPS", "0") == "1"
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "https://bebeauty.top").rstrip("/")
 
 SEO_SITE_NAME = "BeBeauty Wholesale Catalog"
-ASSET_VERSION = "20261211-english"
+ASSET_VERSION = "20261222-image-variants"
 OLD_STOREFRONT = re.compile(r"^/(?:fr|de|it|es|zh)(?=/|$)")
 FACTORY_UPLOAD_LOCK = threading.Lock()
 SEO_HOME_DESCRIPTION = (
@@ -284,14 +285,16 @@ def absolute_media_url(value):
     return f"{PUBLIC_BASE_URL}/{quote(path, safe='/%:@?&=+$,;~.-_')}"
 
 
-def media_src(value):
+def media_src(value, kind="full", catalog=None):
+    if catalog is None:
+        catalog = image_variants.index(UPLOAD_DIR)
+    entry = catalog.get(image_variants.asset_key(value))
+    if entry:
+        variant = entry["urls"].get(kind)
+        if variant:
+            return variant
     url = absolute_media_url(value)
     path = url[len(PUBLIC_BASE_URL):] if url.startswith(PUBLIC_BASE_URL + '/') else url
-    # Use a derived WebP twin when one exists for an uploaded image.
-    # The original upload is never modified or removed.
-    if path.startswith('/src/assets/uploads/') and path.lower().endswith(('.png', '.jpg', '.jpeg')):
-        if (UPLOAD_DIR / (Path(path).stem + '.webp')).is_file():
-            return path[:path.rfind('.')] + '.webp'
     return path
 
 
@@ -388,7 +391,7 @@ def build_product_page(product, related_products):
         for item in related_products
     )
     image_html = (
-        f'<img src="{html.escape(media_src(image), quote=True)}" alt="{html.escape(name, quote=True)}" '
+        f'<img src="{html.escape(media_src(product.get("image")), quote=True)}" alt="{html.escape(name, quote=True)}" '
         'width="395" height="395" loading="eager" fetchpriority="high">'
         if image
         else ""
@@ -506,11 +509,12 @@ def build_catalog_page(products, query):
     if query.get('new', [''])[0] == '1':
         visible = [item for item in visible if is_new_arrival(item)]
     cards = []
+    catalog = image_variants.index(UPLOAD_DIR)
     for index, item in enumerate(visible):
         url = html.escape(product_page_url(item['id']), quote=True)
         name = html.escape(str(item['name']))
-        image = absolute_media_url(item.get('image'))
-        picture = (f'<img src="{html.escape(media_src(image), quote=True)}" alt="{html.escape(str(item["name"]), quote=True)}" '
+        image = media_src(item.get("image"), "card", catalog)
+        picture = (f'<img src="{html.escape(image, quote=True)}" alt="{html.escape(str(item["name"]), quote=True)}" '
                    f'width="395" height="395" loading="{"eager" if index < 5 else "lazy"}" decoding="async">') if image else ''
         tags = ''.join(f'<a class="tag" href="{html.escape(collection_url(key, item[key]), quote=True)}">{html.escape(str(item[key]))}</a>' for key in ('brand', 'category') if item.get(key))
         cards.append(f'<article class="card"><a class="product-image" href="{url}">{picture}</a><div class="card-body">'
@@ -974,15 +978,23 @@ def parse_cookie(header):
     return jar
 
 
+def round_charge(value):
+    # Nonnegative USD amounts: round half cents up, like Excel ROUND.
+    return math.floor(round(value * 100, 7) + 0.5) / 100
+
+
 def billable_shipping_weight(country, product_weight_kg):
-    product_weight = max(0, float(product_weight_kg or 0))
+    # Match the cart and Excel: 7 * 0.1 must stay in the 0.7 kg band.
+    product_weight = round(max(0, float(product_weight_kg or 0)), 9)
     if country != "Europe" or product_weight <= 6:
         return product_weight
-    return math.ceil((product_weight + 2 - 1e-12) * 2) / 2
+    return math.ceil((product_weight + 2) * 2) / 2
 
 
 def shipping_cost(country, billable_weight_kg):
-    weight = max(0, float(billable_weight_kg or 0))
+    weight = round(max(0, float(billable_weight_kg or 0)), 9)
+    if not weight:
+        return 0
     if country == "United States":
         if weight <= 0.7:
             return 48.8
@@ -1018,18 +1030,23 @@ def shipping_cost(country, billable_weight_kg):
 
 
 def local_image_path(image_url):
-    if not image_url or "://" in image_url:
+    if not isinstance(image_url, str) or not image_url or "\x00" in image_url:
         return None
-    safe = Path(str(image_url).replace("\\", "/").lstrip("./").lstrip("/"))
-    if ".." in safe.parts:
+    safe = Path(image_url.replace("\\", "/").lstrip("/"))
+    if ".." in safe.parts or safe.suffix.lower() not in {".png", ".jpg", ".jpeg", ".gif", ".webp"}:
         return None
     if safe.parts[:3] == ("src", "assets", "uploads"):
-        uploaded = UPLOAD_DIR / Path(*safe.parts[3:])
-        if uploaded.exists() and uploaded.is_file():
-            return uploaded
-    path = ROOT / safe
-    if path.exists() and path.is_file():
-        return path
+        root = UPLOAD_DIR
+    elif safe.parts[:3] == ("src", "assets", "products"):
+        root = ROOT / "src" / "assets" / "products"
+    else:
+        return None
+    try:
+        path = root.joinpath(*safe.parts[3:]).resolve()
+        if path.is_relative_to(root.resolve()) and path.is_file():
+            return path
+    except (OSError, RuntimeError):
+        return None
     return None
 
 
@@ -1235,12 +1252,13 @@ def prepare_order_data(cart_items, country, conn=None):
         )
 
     shipping_weight = billable_shipping_weight(country, total_weight)
-    shipping = round(shipping_cost(country, shipping_weight), 2)
+    shipping = round_charge(shipping_cost(country, shipping_weight))
+    product_total = round_charge(product_total)
     total = round(product_total + shipping, 2)
     return {
         "country": country,
         "items": lines,
-        "product_total": round(product_total, 2),
+        "product_total": product_total,
         "total_weight": round(total_weight, 3),
         "shipping_weight": round(shipping_weight, 3),
         "shipping": shipping,
@@ -1409,9 +1427,11 @@ def build_order_workbook_from_data(order):
                 f"=G{row_number}*K{row_number}",
                 f"=F{row_number}*G{row_number}",
                 information_text,
-                round(item["line_weight"] / item["qty"], 6) if item["qty"] else 0,
+                item["line_weight"] / item["qty"],
             ]
         )
+        for column in (2, 3, 5, 10):
+            ws.cell(row_number, column).data_type = "s"
         min_row_height = 56
         text_height = max(len(item["shade_order"]), 1) * 15 + 18
         ws.row_dimensions[row_number].height = max(min_row_height, text_height)
@@ -1436,8 +1456,8 @@ def build_order_workbook_from_data(order):
     shipping_weight_row = summary_start + 2
     shipping_cost_row = summary_start + 3
     detail_start_row = header_row + 1
-    product_total_formula = f"=SUM(I{detail_start_row}:I{formula_end_row})"
-    product_weight_formula = f"SUM(H{detail_start_row}:H{formula_end_row})"
+    product_total_formula = f"=ROUND(SUM(I{detail_start_row}:I{formula_end_row}),2)"
+    product_weight_formula = f"ROUND(SUM(H{detail_start_row}:H{formula_end_row}),9)"
     country_cell = f"J{country_row}"
     shipping_weight_cell = f"J{shipping_weight_row}"
     shipping_weight_formula = (
@@ -1446,7 +1466,7 @@ def build_order_workbook_from_data(order):
         f'CEILING({product_weight_formula}+2,0.5)))'
     )
     shipping_cost_formula = (
-        f'=IF({country_cell}="United States",'
+        f'=IF({shipping_weight_cell}<=0,0,ROUND(IF({country_cell}="United States",'
         f'IF({shipping_weight_cell}<=0.7,48.8,IF({shipping_weight_cell}<=1.2,65.4,'
         f'IF({shipping_weight_cell}<=2,79.8,IF({shipping_weight_cell}<=3,84.2,'
         f'IF({shipping_weight_cell}<=4,94.2,IF({shipping_weight_cell}<=5,{shipping_weight_cell}*21.3,'
@@ -1454,7 +1474,7 @@ def build_order_workbook_from_data(order):
         f'IF({shipping_weight_cell}<=0.7,31.2,IF({shipping_weight_cell}<=1.5,35.2,'
         f'IF({shipping_weight_cell}<=2,43.8,IF({shipping_weight_cell}<=3,52.3,'
         f'IF({shipping_weight_cell}<=4,61.8,IF({shipping_weight_cell}<=5,72.3,'
-        f'IF({shipping_weight_cell}<=6,81.4,{shipping_weight_cell}*10.8))))))))'
+        f'IF({shipping_weight_cell}<=6,81.4,{shipping_weight_cell}*10.8)))))))),2))'
     )
     summary_rows = [
         ("Shipping country", order.get("country") or "Europe"),
@@ -1470,7 +1490,7 @@ def build_order_workbook_from_data(order):
         "A": 8,
         "B": 18,
         "C": 46,
-        "D": 12,
+        "D": 18,
         "E": 18,
         "F": 12,
         "G": 10,
@@ -2044,10 +2064,16 @@ Use the cart on {PUBLIC_BASE_URL}/ to create an order number, then continue the 
             best_sellers = best_seller_ids(conn)
         current_time = now()
         products = [product_from_row(row) for row in rows]
+        catalog = image_variants.index(UPLOAD_DIR)
+        media = {}
         for product in products:
             product["is_new_arrival"] = is_new_arrival(product, current_time)
             product["is_best_seller"] = product["id"] in best_sellers
-        return json_response(self, 200, {"products": products})
+            for image in product["images"]:
+                key = image_variants.asset_key(image)
+                if key in catalog and catalog[key]["urls"]:
+                    media[key] = catalog[key]["urls"]
+        return json_response(self, 200, {"products": products, "media": media})
 
     def handle_product_create(self):
         try:
@@ -2226,7 +2252,7 @@ Use the cart on {PUBLIC_BASE_URL}/ to create an order number, then continue the 
             size = max(48, min(320, int(query.get("size", ["160"])[0] or 160)))
         except ValueError:
             size = 160
-        thumb_path = make_thumbnail(src, size)
+        thumb_path = make_thumbnail(src, size, allow_original=False)
         if not thumb_path or not thumb_path.exists():
             return self.send_error(404)
         content_type = mimetypes.guess_type(thumb_path.name)[0] or "image/jpeg"
@@ -2315,7 +2341,7 @@ Use the cart on {PUBLIC_BASE_URL}/ to create an order number, then continue the 
         if ".." in safe.parts:
             return self.send_error(403)
         blocked_suffixes = {".py", ".sqlite3", ".db", ".zip", ".xlsx", ".xlsm", ".env", ".service", ".md", ".toml", ".sh", ".sqlite3-wal", ".sqlite3-shm"}
-        blocked_dirs = {"scripts", "__pycache__", "deployment", "backups", "tests"}
+        blocked_dirs = {"scripts", "__pycache__", "deployment", "backups", "tests", "_thumbs"}
         if safe.suffix.lower() in blocked_suffixes or any(part in blocked_dirs or part.startswith(".") for part in safe.parts):
             return self.send_error(403)
         path = ROOT / safe

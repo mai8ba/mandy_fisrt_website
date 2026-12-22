@@ -27,6 +27,12 @@ async function main() {
   assert.equal(posts, 1);
   assert.equal(windows, 1);
   assert.equal(state.orderSubmitting, false);
+  const changed = ctx.createOrderAndContact();
+  ctx.cart[0].qty = 3;
+  finishRefresh();
+  await changed;
+  assert.equal(posts, 1);
+  assert.match(state.orderStatus, /cart changed/);
   ctx.refreshProducts = async () => {throw new Error('Catalog offline');};
   await ctx.createOrderAndContact();
   assert.equal(state.orderSubmitting, false);

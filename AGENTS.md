@@ -2,6 +2,15 @@
 
 ## Operational Override - 2026-10-24
 
+- Image delivery: deploy `image_variants.py` with `server.py`, and install
+  `deployment/luxe-images.{service,timer}` on Tencent. The low-priority timer
+  checks saved catalog photos every two minutes after each run. It publishes
+  smaller WebP variants (original dimensions, 768px cards, 160px previews)
+  under uploads/_optimized, with a private index in uploads/_thumbs.
+  Keep original files, product paths and Excel's separate JPEG cache intact.
+  Never store variant URLs in product or order data. Check progress with
+  `journalctl -u luxe-images.service`; start the service to rebuild missing files.
+
 - 2026-11-03 order validation: prices, weights, shades and availability are read
   inside the same BEGIN IMMEDIATE transaction as order insertion. Reject removed
   shades, nonpositive/nonfinite values, fractional/invalid quantities and malformed

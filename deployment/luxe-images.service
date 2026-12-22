@@ -1,0 +1,23 @@
+[Unit]
+Description=Optimize Luxe catalog images for static delivery
+After=luxe-catalog.service
+
+[Service]
+Type=oneshot
+User=luxe
+Group=luxe
+WorkingDirectory=/opt/luxe-catalog
+Environment=CATALOG_DB=/var/lib/luxe-catalog/catalog.sqlite3
+Environment=UPLOAD_DIR=/var/lib/luxe-catalog/uploads
+ExecStart=/opt/luxe-catalog/.venv/bin/python -B image_variants.py
+Nice=15
+CPUQuota=85%
+MemoryMax=768M
+TimeoutStartSec=2h
+UMask=0022
+ProtectSystem=strict
+ReadWritePaths=/var/lib/luxe-catalog/uploads
+PrivateTmp=true
+PrivateNetwork=true
+ProtectHome=true
+NoNewPrivileges=true

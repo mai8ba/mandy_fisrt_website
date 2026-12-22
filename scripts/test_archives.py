@@ -25,6 +25,18 @@ class ArchiveTests(test_seo.SeoTests):
         self.assertEqual({p['id'] for p in self.api(query, admin=True)[1]['products']}, {'sample', 'draft', 'archived'})
         self.assertEqual({p['id'] for p in self.api('/api/products?include_drafts=1', admin=True)[1]['products']}, {'sample', 'draft'})
 
+    def test_public_images_are_filtered(self):
+        private = "/src/assets/uploads/archived.png"
+        self.db.execute("UPDATE products SET image=? WHERE id='archived'", (private,))
+        catalog = {"/src/assets/uploads/main.png": {"urls": {"card": "/small.webp"}},
+                   private: {"urls": {"full": "/private.webp"}}}
+        with patch.object(server.image_variants, "index", return_value=catalog):
+            status, payload = self.api("/api/products")
+            self.assertEqual(status, 200)
+            self.assertEqual(list(payload["media"]), ["/src/assets/uploads/main.png"])
+            self.assertIn('src="/small.webp"', self.request("/")[2])
+            self.assertIn(private, self.api("/api/products?include_archived=1", admin=True)[1]["media"])
+
     def test_restore_requires_login_and_preserves_product(self):
         self.db.execute("UPDATE products SET first_published_at=100 WHERE id='archived'")
         self.db.commit()
